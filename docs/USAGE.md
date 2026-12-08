@@ -14,6 +14,13 @@ Back to the [README](../README.md).
 | Discord | Off until you add a webhook |
 | Backups before update | Off |
 | Health verification, disk check, old-image cleanup | On |
+| Tidy-up after app builds (nameless images, older copies of images built here, empty volumes, build cache unused for a week) | On, once a day |
+
+**First run:** a new install shows *Set up automatic updates* on the Overview. Three questions (when to install updates, Discord or not, back up first or not) fill in the settings; containers that are still on *Ignore* follow the first answer. *Not now* skips them; *Answer the setup questions again* is on the Settings tab. A server that was set up before these questions existed is not asked.
+
+**Overview:** *Needs you* lists what waits for you, one line each with its button: updates (*Update all…* opens the usual confirmation with the list), failures, an OS release, space that can be freed safely, a Discord problem, or no schedule at all. When the list is empty it says so.
+
+**Settings** opens on the essentials (updates, notifications, cleanup). *Show all settings* lists everything; a *changed* mark shows each setting that differs from its default.
 
 ## Policies
 
@@ -179,6 +186,9 @@ Remove from Plugins. Settings, history and backups stay in `/boot/config/plugins
 - **Smart cleanup** picks the items for you (it scans first when needed) and then shows the usual confirmation with every operation, so nothing happens before you have read the list. *Safe* takes only items marked *Safe*; its folders go to quarantine (also when Safe mode is off), so it never deletes your data. *Unsafe* takes everything the scan found: *Check first* items, images that still have a name, leftover containers and volumes with their data; folders are deleted for good when Safe mode is off. It needs the "cannot be undone" tick whenever something cannot be brought back (a deleted folder, a container, a volume with data).
 - **Groups**: three or more of a kind (copies of one image, copies of one folder, empty volumes, nameless images) fold into one row with its count, size and a checkbox for the whole group; *Show* lists them one by one.
 - **To help decide** on a *Check first* item: *Contents* for folders and volumes with data, *Logs* (the last 40 lines) for leftover containers, and *Technical details* for images (built here or downloaded, and which container runs another version of it).
+- **Faster scans**: folder sizes are remembered (in memory, until a reboot) and measured again only when a folder changed, or when a size is older than 6 hours and the scan still has a few seconds for it. The daily scheduled run measures everything again. On the test server a scan went from 45 seconds to under half a second.
+- **Folders used outside Docker**: a folder that a User Script, a cron job, the go file or a Compose project names (`.../appdata/<folder>`) counts as in use and is never offered. A folder named after a container (`app-src` or `app_backups` next to the container `app`) is *Check first* with that reason, so neither Smart cleanup nor the weekly run takes it.
+- **Tidy-up after app builds** (Settings > Cleanup, on by default): once a day, nameless images and older copies of images built on this server that no container uses are removed (the newest copy of each app stays for a rollback, and anything less than an hour old stays), and so are empty volumes and build cache not used for a week. Downloaded images and folders are never touched. Each run that removed something is listed in the Cleanup history.
 - **Smart cleanup (safe) every week** (Settings > Cleanup, off by default): the scheduled run cleans the items marked Safe once a week, folders to quarantine, and sends a notification with the list. Items marked *Check first* are never touched.
 - **Keep a copy of images built on this server** (Settings > Cleanup, off by default): such an image cannot be downloaded again, so before it is removed it is saved (`docker image save`) to the quarantine of the first appdata folder. It is listed under Quarantine, where *Load back* restores it into Docker. Older copies are not kept; if the copy cannot be saved, the image is not removed.
 - **Select: Safe / All / None** in the bar at the bottom: *Safe* selects the items marked Safe, *All* every item in every section (volumes included). The checkbox in a section's table header selects every item of that section. *Preview* shows what would happen without changing anything.

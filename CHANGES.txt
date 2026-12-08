@@ -1,3 +1,11 @@
+###2026.12.09
+- New: Tidy-up after app builds, on by default. Once a day the scheduled run removes nameless images and older copies of images built on this server that no container uses (the newest copy of each app stays for a rollback; anything less than an hour old stays), empty volumes, and Docker build cache not used for a week. Downloaded images and folders are never touched.
+- Faster Cleanup scan: folder sizes are remembered and measured again only when a folder changed. On the test server a scan went from 45 seconds to under half a second.
+- A folder that a User Script, a cron job, the go file or a Compose project names counts as in use and is never offered for cleanup. A folder named after a container (app-src, app_backups next to the container app) is Check first, so no automatic cleanup takes it.
+- New: Needs you on the Overview: one line for each thing that waits for you (updates, failures, an OS release, space that can be freed, a Discord problem, no schedule), with the button that deals with it. Update all opens the usual confirmation.
+- New: first-run setup. A new install answers three questions (when to update, Discord, back up first) instead of going through every setting. Existing installs are not asked.
+- Settings opens on the essentials; Show all settings lists everything, and a "changed" mark shows what differs from the default.
+- History loads 50 entries at a time (Load older entries), and the Cleanup tab asks only for its last ten.
 ###2026.11.21
 - Fix: the space a restore needs was counted with the Cleanup quarantine and the folders on the "Leave these out" list, though neither is in the backup. On the test server it said 62 GB where the backup unpacks to about 31 GB, so a restore onto a smaller new drive could be refused for no reason. The free-space check before a backup counts the same way now, and nothing is counted twice when an excluded folder holds a cache that is left out anyway.
 ###2026.11.20

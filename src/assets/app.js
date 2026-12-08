@@ -74,8 +74,8 @@
     function keep(k) { return function (j) { if (j.error) S.loadErr = j.error; else { S.loadErr = ''; S[k] = j; } }; }
     if (want === 'os') jobs.push(api('os').then(keep('os')));
     if (want === 'backups') jobs.push(api('backups').then(keep('bk')));
-    if (want === 'cleanup') jobs.push(api('history').then(function (j) { S.hist = j.rows || []; }));
-    if (want === 'activity') { jobs.push(api('history').then(function (j) { S.hist = j.rows || []; })); jobs.push(api('log').then(function (j) { S.log = j.log || ''; })); }
+    if (want === 'cleanup') jobs.push(loadCleanHist());
+    if (want === 'activity') { jobs.push(api('history', { limit: 50 }).then(function (j) { if (!j.error) { S.hist = j.rows || []; S.hmore = !!j.more; S.htotal = j.total || 0; } })); jobs.push(api('log').then(function (j) { S.log = j.log || ''; })); }
     return Promise.all(jobs).then(render);
   }
   function startPoll() {
@@ -259,8 +259,74 @@
     });
     return h('div', null, h('h4', null, 'Updates per day (last 30 days)'), box, h('div', { class: 'inl sm muted' }, h('span', { class: 'key o' }), 'updated', h('span', { class: 'key f' }), 'failed'));
   }
+  /* ---------- what needs the person: one line each, with the button that deals with it ---------- */
+  function goTab(t) { S.tab = t; if (t === 'cleanup') { S.qr = null; S.tp = null; } load(t); }
+  function pl(n, one, many) { return n + ' ' + (n === 1 ? one : (many || one + 's')); }
+  /* both open the usual confirmation with the list; nothing starts before it is confirmed */
+  function updateDockerAll() {
+    api('docker').then(function (j) { if (j.error) { toast(j.error, true); return; } S.docker = { docker_up: j.docker_up, rows: j.rows || [] }; previewUpdate(S.docker.rows.filter(function (r) { return r.update === true && r.managed && !r.pinned && !r.skipped; }).map(function (r) { return r.name; })); });
+  }
+  function updatePluginsAll() {
+    api('plugins').then(function (j) { if (j.error) { toast(j.error, true); return; } S.plugins = j; confirmPlugins((j.rows || []).filter(function (r) { return r.latest && !r.self; }).map(function (r) { return r.file; })); });
+  }
+  function todo() {
+    var c = S.ov.cards, cfg = S.ov.config, d = S.ov.discord || {}, busy = S.ov.run.running, list = [];
+    function b(label, fn, pri) { return h('button', { class: 'btn sm' + (pri ? ' pri' : ''), disabled: busy, onclick: fn }, label); }
+    function item(cls, text, sub, btn) { list.push(h('div', { class: 'todo ' + cls }, h('i', { class: 'dot', 'aria-hidden': 'true' }), h('div', { class: 'grow' }, h('b', null, text), sub ? h('div', { class: 'muted sm' }, sub) : null), btn)); }
+    if (!cfg.ui.setup_done) item('hot', 'Set up automatic updates', 'Three questions: when to update, where to send notifications, and whether to back up first.', b('Start', setupWizard, true));
+    if (c.failures) item('bad', pl(c.failures, 'failure') + ' in the last 3 days', 'See what went wrong. Each entry says what to do next.', b('Show failures', function () { S.htype = 'all'; S.hres = 'failed'; goTab('activity'); }));
+    if (c.docker_updates) item('hot', pl(c.docker_updates, 'Docker update') + ' waiting', c.docker_auto ? 'Containers set to Auto update get them at their next scheduled run. Update all installs them now.' : 'No container is set to update on its own, so these wait for you.', b('Update all…', updateDockerAll, true));
+    if (c.plugin_updates) item('hot', pl(c.plugin_updates, 'plugin update') + ' waiting', 'Each plugin file is checked before it is installed.', b('Update all…', updatePluginsAll, true));
+    if (c.os_available) item('hot', 'Unraid OS ' + c.os_available + ' is available', 'Read the release notes before installing. It is never installed without your confirmation.', b('Open Unraid OS', function () { goTab('os'); }));
+    var safe = (c.cleanup || {}).safe || {};
+    if (safe.n) item('', bytes(safe.size) + ' can be freed safely', pl(safe.n, 'item') + ' nothing uses, marked Safe. Folders go to quarantine and can be restored.', b('Open Cleanup', function () { goTab('cleanup'); }));
+    if (cfg.discord.enabled && (!cfg.discord.webhook_set || d.invalid || d.last_error)) item('bad', 'Discord notifications are not working', !cfg.discord.webhook_set ? 'No webhook is saved.' : d.invalid ? 'Discord rejected the webhook: save it again.' : 'The last message could not be sent: ' + d.last_error, b('Open Settings', function () { goTab('settings'); }));
+    if (cfg.ui.setup_done && !c.next.length) item('', 'Nothing is scheduled', 'Updates are only looked for when you press Check now.', b('Set up automatic updates', setupWizard, true));
+    if (!list.length) return h('div', { class: 'panel todo-panel' }, h('div', { class: 'inl' }, h('span', { class: 'badge ok' }, 'All good'), h('span', { class: 'muted' }, 'Nothing needs you right now.' + (c.next.length ? ' The next check is ' + when(c.next[0].next) + '.' : ''))));
+    return h('div', { class: 'panel todo-panel' }, h('h3', null, icon('fa-check-square-o'), 'Needs you', h('span', { class: 'pill' }, list.length)), list);
+  }
+
+  /* ---------- first run: three questions fill in the settings ---------- */
+  function setupWizard() {
+    var m = modal('Set up automatic updates'), first = !S.ov.config.ui.setup_done;     // only the very first answer sets the containers; later each keeps its own choice
+    function opt(name, val, label, hint, on) { var r = h('input', { type: 'radio', name: name, value: val, checked: !!on }); return h('label', { class: 'choice' }, r, h('span', null, h('b', null, label), hint ? h('div', { class: 'muted sm' }, hint) : null)); }
+    var when1 = h('fieldset', { class: 'q' }, h('legend', null, '1. When should updates be installed?'),
+      opt('dau-when', 'nightly', 'Automatically, every night at 04:00', 'Docker containers and plugins. Unraid OS is never installed without you.' + (first ? '' : ' Containers keep the choice they have on the Docker tab.'), true),
+      opt('dau-when', 'weekly', 'Automatically, once a week (Sunday 04:00)'),
+      opt('dau-when', 'notify', 'Only tell me; I install updates myself', 'Updates are looked for every night and listed here.'));
+    var hook = h('input', { type: 'url', placeholder: 'https://discord.com/api/webhooks/…', style: 'width:100%', autocomplete: 'off' });
+    var q2 = h('fieldset', { class: 'q' }, h('legend', null, '2. Send notifications to Discord? (optional)'), hook,
+      h('div', { class: 'muted sm' }, cfgHint()), h('div', { class: 'muted sm' }, 'Unraid\'s own notifications are used either way.'));
+    var bk = h('input', { type: 'checkbox', checked: true });
+    var q3 = h('fieldset', { class: 'q' }, h('legend', null, '3. Back up first?'), h('label', { class: 'switch' }, bk, 'Save each container\'s settings before it is updated'),
+      h('div', { class: 'muted sm' }, 'Small and quick. Kept in /mnt/user/backups/unraid-swiss-manager (the newest 3).'));
+    function cfgHint() { return S.ov.config.discord.webhook_set ? 'A webhook is already saved; leave this empty to keep it.' : 'In Discord: channel settings > Integrations > Webhooks > New webhook > Copy URL.'; }
+    m.body.appendChild(when1); m.body.appendChild(q2); m.body.appendChild(q3);
+    var save = h('button', { class: 'btn pri', onclick: function () {
+      var w = (m.body.querySelector('input[name=dau-when]:checked') || {}).value || 'nightly', auto = w !== 'notify';
+      var c = JSON.parse(JSON.stringify(S.ov.config)), wk = w === 'weekly';
+      c.global.enabled = true; c.global.frequency = wk ? 'weekly' : 'daily'; c.global.time = '04:00'; c.global.weekday = 0;
+      c.plugins.check_enabled = true; c.plugins.auto_update = auto; c.plugins.default_policy = auto ? 'auto' : 'notify'; c.plugins.frequency = wk ? 'weekly' : 'daily'; c.plugins.time = '04:00'; c.plugins.weekday = 0;
+      c.global.backup.enabled = bk.checked; if (bk.checked) { c.global.backup.config = true; if (!c.global.backup.dest) c.global.backup.dest = '/mnt/user/backups/unraid-swiss-manager'; }
+      if (hook.value.trim()) { c.discord.enabled = true; c.discord.webhook_url = hook.value.trim(); }
+      c.ui.setup_done = true;
+      save.disabled = true;
+      act('save_config', { config: c }).then(function (j) {
+        if (j.error) { save.disabled = false; return; }
+        /* on the first run, containers nobody has set yet (Ignore) follow the answer; a container someone already set keeps its policy */
+        return (first ? api('docker') : Promise.resolve({ rows: [] })).then(function (dj) {
+          var names = (dj.rows || []).filter(function (r) { return r.managed && r.cfg && r.cfg.policy === 'ignore'; }).map(function (r) { return r.name; });
+          return names.length ? act('set_container', { names: names, data: { policy: auto ? 'auto' : 'notify' } }) : null;
+        }).then(function () { m.close(); toast('Set up. You can change any of this under Settings.'); S.draft = null; load(); });
+      });
+    } }, 'Save');
+    m.foot.appendChild(h('button', { class: 'btn', onclick: function () { m.close(); if (!S.ov.config.ui.setup_done) act('save_config', { config: { ui: { setup_done: true } } }).then(function () { S.draft = null; load(); }); } }, 'Not now'));
+    m.foot.appendChild(save);
+  }
+
   function vOverview() {
     var c = S.ov.cards, w = h('div');
+    w.appendChild(todo());
     w.appendChild(h('div', { class: 'cards' },
       card('Containers', c.containers, c.docker_auto + ' auto-update'),
       card('Docker updates', c.docker_updates, 'available now', c.docker_updates ? 'hot' : ''),
@@ -776,7 +842,7 @@
     var q = S.qr && S.qr.rows ? S.qr.rows : null;
     w.appendChild(csec('tpl', 'Saved templates', S.tp && S.tp.templates ? S.tp.templates.length + ' of removed containers' + (S.tp.backups.length ? ' · ' + S.tp.backups.length + ' backup(s)' : '') : 'loading', false, vTemplates()));
     w.appendChild(csec('qua', 'Quarantine', q ? (q.length ? q.length + ' item(s) · ' + bytes(q.reduce(function (s2, e) { return s2 + (+e.size || 0); }, 0)) : 'empty') : 'loading', false, vQuarantine()));
-    var hist = (S.hist || []).filter(function (e) { return e.type === 'cleanup'; }).slice(0, 10);
+    var hist = S.chist || [];
     if (hist.length) {
       var ht = h('table', { class: 'resp' }); ht.appendChild(h('thead', null, h('tr', null, h('th', null, 'Date'), h('th', null, 'Result'), h('th', null, 'What happened'))));
       var hb = h('tbody'); ht.appendChild(hb);
@@ -878,7 +944,7 @@
     jobs.then(function () {
       S.cbusy = false; res.fail = res.failed.length > 0; S.cresult = res;
       toast(res.done.length + ' cleaned, ' + res.skipped.length + ' skipped, ' + res.failed.length + ' failed.', res.fail);
-      api('history').then(function (h2) { S.hist = h2.rows || []; });
+      loadCleanHist();
       scanAll();
     });
   }
@@ -954,9 +1020,14 @@
 
   /* ---------- Settings ---------- */
   function path(o, p) { var a = p.split('.'), x = o; for (var i = 0; i < a.length - 1; i++) x = x[a[i]]; return [x, a[a.length - 1]]; }
-  function fSwitch(label, p, hint) { var r = path(S.draft, p); var cb = h('input', { type: 'checkbox', checked: !!r[0][r[1]], onchange: function () { r[0][r[1]] = cb.checked; } }); return h('div', null, h('label', { class: 'switch' }, cb, label), hint ? h('div', { class: 'hint muted sm' }, hint) : null); }
-  function fNum(label, p, min, max, hint, unit) { var r = path(S.draft, p); var i = h('input', { type: 'number', min: min, max: max, value: r[0][r[1]], style: 'width:90px', onchange: function () { r[0][r[1]] = Math.max(min, Math.min(max, parseInt(i.value, 10) || 0)); } }); return h('div', { class: 'fld' }, h('label', null, label), h('div', { class: 'inl' }, i, unit ? h('span', { class: 'muted' }, unit) : null), hint ? h('span', { class: 'hint' }, hint) : null); }
-  function fText(label, p, hint, ph) { var r = path(S.draft, p); var i = h('input', { type: 'text', value: r[0][r[1]] || '', placeholder: ph || '', style: 'width:100%;max-width:420px', onchange: function () { r[0][r[1]] = i.value; } }); return h('div', { class: 'fld' }, h('label', null, label), i, hint ? h('span', { class: 'hint' }, hint) : null); }
+  /* a small "changed" mark next to a setting that differs from the default, so a changed setting is easy to find */
+  function chg(p) {
+    var dv = S.ov && S.ov.defaults; if (!dv) return null;
+    try { var a = p.split('.'), x = dv; for (var i = 0; i < a.length; i++) x = x[a[i]]; var r = path(S.draft, p), v = r[0][r[1]]; if (x === undefined || JSON.stringify(v) === JSON.stringify(x)) return null; return h('span', { class: 'chg', title: 'Changed from the default (' + (typeof x === 'boolean' ? (x ? 'on' : 'off') : x === '' ? 'empty' : x) + ')' }, 'changed'); } catch (e) { return null; }
+  }
+  function fSwitch(label, p, hint) { var r = path(S.draft, p); var cb = h('input', { type: 'checkbox', checked: !!r[0][r[1]], onchange: function () { r[0][r[1]] = cb.checked; } }); return h('div', null, h('label', { class: 'switch' }, cb, label, chg(p)), hint ? h('div', { class: 'hint muted sm' }, hint) : null); }
+  function fNum(label, p, min, max, hint, unit) { var r = path(S.draft, p); var i = h('input', { type: 'number', min: min, max: max, value: r[0][r[1]], style: 'width:90px', onchange: function () { r[0][r[1]] = Math.max(min, Math.min(max, parseInt(i.value, 10) || 0)); } }); return h('div', { class: 'fld' }, h('label', null, label, chg(p)), h('div', { class: 'inl' }, i, unit ? h('span', { class: 'muted' }, unit) : null), hint ? h('span', { class: 'hint' }, hint) : null); }
+  function fText(label, p, hint, ph) { var r = path(S.draft, p); var i = h('input', { type: 'text', value: r[0][r[1]] || '', placeholder: ph || '', style: 'width:100%;max-width:420px', onchange: function () { r[0][r[1]] = i.value; } }); return h('div', { class: 'fld' }, h('label', null, label, chg(p)), i, hint ? h('span', { class: 'hint' }, hint) : null); }
   function fSched(label, base) { var o = path(S.draft, base)[0][base.split('.').pop()]; var s = schedFields(o); var upd = function () { var v = s.get(); o.frequency = v.frequency; o.time = v.time; o.weekday = v.weekday; o.monthday = v.monthday; }; s.el.addEventListener('change', upd); s.el.addEventListener('input', upd); return h('div', { class: 'fld' }, h('label', null, label), s.el); }
   function fWindow(label, base, swLabel, hintText) {
     var w = path(S.draft, base)[0][base.split('.').pop()];
@@ -1095,8 +1166,46 @@
     w.appendChild(bkKind('appdata')); w.appendChild(bkKind('flash'));
     return w;
   }
+  function lsGet(k) { try { return window.localStorage.getItem('dau.' + k); } catch (e) { return null; } }
+  function lsSet(k, v) { try { window.localStorage.setItem('dau.' + k, v); } catch (e) { /* private window: it is only a convenience */ } }
+  function saveBar(w, extra) {
+    var d = S.draft, mark = h('span');
+    function markUp() { var on = isDirty(); mark.className = on ? 'badge warn' : 'muted sm'; mark.textContent = on ? 'Unsaved changes' : 'All changes saved'; }
+    markUp(); w.addEventListener('change', markUp); w.addEventListener('input', markUp);
+    w.appendChild(h('div', { class: 'cbar' }, h('div', { class: 'grow' }, mark), h('button', { class: 'btn pri', onclick: function () {
+      var cfg = JSON.parse(JSON.stringify(d)); delete cfg.containers; if (extra) extra(cfg);
+      act('save_config', { config: cfg }, 'Settings saved').then(function (j) { if (j.ok) { S.draft = null; load('settings'); } });
+    } }, 'Save settings'), h('button', { class: 'btn', onclick: function () { S.draft = JSON.parse(JSON.stringify(S.ov.config)); render(); } }, 'Discard changes')));
+  }
+  /* the settings most people need; everything else keeps its default and is one click away */
+  function vEssentials() {
+    var d = S.draft, w = h('div'), dc = S.ov.config.discord;
+    var OSM = { notify: 'only looked for and reported; it is never installed without you', install: 'installed in the maintenance window; you reboot', install_reboot: 'installed and rebooted in the maintenance window' };
+    w.appendChild(h('div', { class: 'inl', style: 'margin-bottom:12px' }, h('span', { class: 'grow muted' }, 'The settings most people need. Everything else has a sensible default.'),
+      h('button', { class: 'btn', onclick: setupWizard }, 'Answer the setup questions again'),
+      h('button', { class: 'btn', onclick: function () { S.allSettings = true; lsSet('allSettings', '1'); render(); } }, 'Show all settings')));
+    w.appendChild(h('div', { class: 'panel' }, h('h3', null, icon('fa-refresh'), 'Updates'), h('div', { class: 'grid2' },
+      h('div', null, fSwitch('Update Docker containers on a schedule', 'global.enabled', 'Containers set to Auto update are updated, those set to Notify only are reported. Each container\'s choice is on the Docker tab.'), fSched('When', 'global')),
+      h('div', null, fSwitch('Look for plugin updates on a schedule', 'plugins.check_enabled'),
+        fSwitch('Install plugin updates automatically', 'plugins.auto_update', 'Plugins run as root: switch this on only for plugins you trust. Each plugin\'s choice is on the Plugins tab.'),
+        fSwitch('Back up a container\'s settings before updating it', 'global.backup.enabled', d.global.backup.dest ? 'Kept in ' + d.global.backup.dest + '.' : 'Choose the folder under All settings > Docker: backups before update.'),
+        h('div', { class: 'muted sm' }, 'Unraid OS: ' + (OSM[d.os.mode] || d.os.mode) + '.')))));
+    w.appendChild(h('div', { class: 'panel' }, h('h3', null, icon('fa-bell-o'), 'Notifications'), h('div', { class: 'grid2' },
+      h('div', null, fSwitch('Send to Discord', 'discord.enabled', dc.webhook_set ? 'A webhook is saved.' : 'No webhook is saved yet: add it under All settings > Discord notifications, or with the setup questions.')),
+      h('div', null, fSwitch('Quiet hours (' + d.quiet.start + '–' + d.quiet.end + ')', 'quiet.enabled', 'Notifications wait until morning; failures still come through.')))));
+    w.appendChild(h('div', { class: 'panel' }, h('h3', null, icon('fa-trash-o'), 'Cleanup'), h('div', { class: 'grid2' },
+      h('div', null, fSwitch('Tidy up after app builds, every day', 'appdata.auto_tidy', 'Nameless images and older copies of images built here that no container uses (the newest copy of each app stays for a rollback), empty volumes, and build cache not used for a week. Never folders.')),
+      h('div', null, fSwitch('Smart cleanup (safe) every week', 'appdata.auto_clean', 'Also unused folders marked Safe, into quarantine. Items marked Check first are never touched.'),
+        fSwitch('Safe mode', 'appdata.safe_mode', 'Folders are moved to quarantine, never deleted, unless you switch this off.')))));
+    saveBar(w);
+    return w;
+  }
   function vSettings() {
+    if (S.allSettings === undefined) S.allSettings = lsGet('allSettings') === '1';
+    if (!S.allSettings) return vEssentials();
     var d = S.draft, w = h('div'); SECTIONS = [];
+    w.appendChild(h('div', { class: 'inl', style: 'margin-bottom:12px' }, h('span', { class: 'grow muted' }, 'All settings. A "changed" mark shows what differs from the default.'),
+      h('button', { class: 'btn', onclick: function () { S.allSettings = false; lsSet('allSettings', '0'); render(); } }, 'Show only the essentials')));
     var navSlot = h('div'); w.appendChild(navSlot);
     w.appendChild(section('Docker: default schedule', h('div', { class: 'grid2' },
       h('div', null, fSwitch('Check and update on a schedule', 'global.enabled', 'Applies to containers set to "Auto update" or "Notify only" that have no schedule of their own. Containers set to Ignore are never checked.'), fSched('Schedule', 'global'), fSwitch('Skip stopped containers', 'global.skip_stopped'), fSwitch('Send notifications', 'global.notify', 'Master switch; each container can also be muted.')),
@@ -1144,6 +1253,7 @@
     w.appendChild(section('Cleanup (appdata)', h('div', null,
       (function () { var t = h('textarea', { rows: 3, spellcheck: 'false', style: 'width:100%;max-width:420px;font-family:ui-monospace,Menlo,Consolas,monospace', 'aria-label': 'Appdata folders', oninput: function () { d.appdata.roots = t.value.split(/\n/).map(function (x) { return x.trim(); }).filter(Boolean); } }); t.value = (d.appdata.roots || []).join('\n'); return h('div', { class: 'fld' }, h('label', null, 'Appdata folders to check'), t, h('span', { class: 'hint' }, 'One folder per line, under /mnt. The Docker appdata share is /mnt/user/appdata on most servers.')); })(),
       fNum('Delete quarantined folders after', 'appdata.purge_days', 0, 365, '0 = never. Folders that stay in quarantine longer than this are deleted for good by the scheduled run.', 'days'),
+      fSwitch('Tidy up after app builds, every day', 'appdata.auto_tidy', 'Removes nameless images and older copies of images built on this server that no container uses (the newest copy of each app stays for a rollback, and anything less than an hour old stays), empty volumes, and build cache not used for a week. Never folders. Each run is listed under Cleanup history.'),
       fSwitch('Smart cleanup (safe) every week', 'appdata.auto_clean', 'The scheduled run cleans the items marked Safe once a week: folders go to quarantine, and nameless images, older image copies, empty volumes and unused build cache are removed. Items marked Check first are never touched. You get a notification with the list.'),
       fSwitch('Keep a copy of images built on this server', 'appdata.keep_images', 'Before such an image is removed (it cannot be downloaded again), it is saved to the quarantine, where Restore loads it back into Docker. Older copies are not kept. Uses disk space until you delete the copy.'),
       fSwitch('Weekly report of what could be freed', 'appdata.report', 'A Discord / Unraid notification (it follows your Docker notification settings) when there is something to clean up. It only looks; nothing is removed.'),
@@ -1160,13 +1270,7 @@
       h('p', { class: 'muted sm' }, 'The file holds every setting, including per-container ones, but never the Discord webhook.'))));
     w.appendChild(vChannel());
     navSlot.appendChild(secnav());
-    var mark = h('span');
-    function markUp() { var on = isDirty(); mark.className = on ? 'badge warn' : 'muted sm'; mark.textContent = on ? 'Unsaved changes' : 'All changes saved'; }
-    markUp(); w.addEventListener('change', markUp); w.addEventListener('input', markUp);
-    w.appendChild(h('div', { class: 'cbar' }, h('div', { class: 'grow' }, mark), h('button', { class: 'btn pri', onclick: function () {
-      var cfg = JSON.parse(JSON.stringify(d)); delete cfg.containers; if (url.value) cfg.discord.webhook_url = url.value;
-      act('save_config', { config: cfg }, 'Settings saved').then(function (j) { if (j.ok) { S.draft = null; load('settings'); } });
-    } }, 'Save settings'), h('button', { class: 'btn', onclick: function () { S.draft = JSON.parse(JSON.stringify(S.ov.config)); render(); } }, 'Discard changes')));
+    saveBar(w, function (cfg) { if (url.value) cfg.discord.webhook_url = url.value; });
     return w;
   }
   function pad2(n) { return (n < 10 ? '0' : '') + n; }
@@ -1243,6 +1347,14 @@
     return section('Plugin branch and force update', box);
   }
 
+  /* the Cleanup tab shows only the last ten cleanups, so it asks for just those */
+  function loadCleanHist() { return api('history', { type: 'cleanup', limit: 10 }).then(function (j) { if (!j.error) S.chist = j.rows || []; }); }
+  /* the Activity tab loads 50 entries at a time: the whole history can be large */
+  function moreHist() {
+    if (S.hbusy) return; S.hbusy = true;
+    api('history', { limit: 100, offset: (S.hist || []).length }).then(function (j) { S.hbusy = false; if (j.error) { toast(j.error, true); return; } S.hist = (S.hist || []).concat(j.rows || []); S.hmore = !!j.more; S.htotal = j.total || S.hist.length; render(); });
+  }
+
   /* ---------- Activity ---------- */
   function vActivity() {
     var w = h('div');
@@ -1259,7 +1371,7 @@
     var q = h('input', { type: 'search', placeholder: 'Search…', value: S.hq, oninput: function () { S.hq = q.value; var p = q.selectionStart; render(); var n = root.querySelector('input[type=search]'); if (n) { n.focus(); n.setSelectionRange(p, p); } } });
     var ft = h('select', { 'aria-label': 'Type', onchange: function () { S.htype = ft.value; render(); } }); TYPES.forEach(function (o) { ft.appendChild(h('option', { value: o[0], selected: o[0] === S.htype }, o[1])); });
     var fr = h('select', { 'aria-label': 'Result', onchange: function () { S.hres = fr.value; render(); } }); RES.forEach(function (o) { fr.appendChild(h('option', { value: o[0], selected: o[0] === S.hres }, o[1])); });
-    w.appendChild(h('div', { class: 'tools' }, q, ft, fr, h('span', { class: 'count' }, rows.length + ' of ' + S.hist.length + ' entries')));
+    w.appendChild(h('div', { class: 'tools' }, q, ft, fr, h('span', { class: 'count' }, rows.length + ' of ' + (S.htotal || S.hist.length) + ' entries' + (S.hmore ? ' (the newest ' + S.hist.length + ' are loaded)' : ''))));
     var t = h('table', { class: 'resp' }); t.appendChild(h('thead', null, h('tr', null, ['When', 'Type', 'Name', 'Result', 'Versions / images', 'Verification', 'Took', 'Details'].map(function (x) { return h('th', null, x); }))));
     var tb = h('tbody'); t.appendChild(tb);
     if (!S.hist.length) tb.appendChild(h('tr', null, h('td', { colspan: 8 }, empty('fa-history', 'Nothing recorded yet', 'Updates, backups, cleanups and removals are listed here once they happen.'))));
@@ -1272,7 +1384,8 @@
         h('td', { class: 'digest', 'data-l': 'Versions' }, from || to ? from + ' → ' + to : '-'), h('td', { 'data-l': 'Verification' }, e.verification ? h('span', { title: e.verification.detail }, e.verification.result) : '-'), h('td', { 'data-l': 'Took' }, e.duration ? dur(e.duration) : '-'),
         h('td', { 'data-l': 'Details' }, h('div', { class: 'sm' }, e.error || ''), e.message ? h('div', { class: 'muted sm' }, e.message) : null)));
     });
-    w.appendChild(h('div', { class: 'panel' }, h('h3', null, icon('fa-history'), 'History'), h('div', { class: 'tscroll' }, t)));
+    w.appendChild(h('div', { class: 'panel' }, h('h3', null, icon('fa-history'), 'History'), h('div', { class: 'tscroll' }, t),
+      S.hmore ? h('div', { class: 'inl', style: 'margin-top:12px' }, h('button', { class: 'btn', disabled: !!S.hbusy, onclick: moreHist }, 'Load older entries')) : null));
     w.appendChild(h('div', { class: 'panel' }, h('h3', null, icon('fa-file-text-o'), 'Log', h('span', { class: 'pill' }, 'last 300 lines')), h('pre', { class: 'log' }, S.log || 'The log is empty.')));
     return w;
   }

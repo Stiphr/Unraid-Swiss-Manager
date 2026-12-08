@@ -2,7 +2,7 @@
 <!DOCTYPE PLUGIN [
 <!ENTITY name    "unraid-swiss-manager">
 <!ENTITY author  "Stiphr">
-<!ENTITY version "2026.11.21">
+<!ENTITY version "2026.12.09">
 <!ENTITY emhttp  "/usr/local/emhttp/plugins/&name;">
 <!ENTITY flash   "/boot/config/plugins/&name;">
 <!ENTITY pluginURL "https://raw.githubusercontent.com/Stiphr/Unraid-Swiss-Manager/refs/heads/stable/unraid-swiss-manager.plg">
@@ -10,6 +10,14 @@
 <PLUGIN name="&name;" author="&author;" version="&version;" pluginURL="&pluginURL;" launch="Settings/UnraidSwissManager" min="6.9.0" icon="unraid-swiss-manager.png">
 
 <CHANGES>
+###2026.12.09
+- New: Tidy-up after app builds, on by default. Once a day the scheduled run removes nameless images and older copies of images built on this server that no container uses (the newest copy of each app stays for a rollback; anything less than an hour old stays), empty volumes, and Docker build cache not used for a week. Downloaded images and folders are never touched.
+- Faster Cleanup scan: folder sizes are remembered and measured again only when a folder changed. On the test server a scan went from 45 seconds to under half a second.
+- A folder that a User Script, a cron job, the go file or a Compose project names counts as in use and is never offered for cleanup. A folder named after a container (app-src, app_backups next to the container app) is Check first, so no automatic cleanup takes it.
+- New: Needs you on the Overview: one line for each thing that waits for you (updates, failures, an OS release, space that can be freed, a Discord problem, no schedule), with the button that deals with it. Update all opens the usual confirmation.
+- New: first-run setup. A new install answers three questions (when to update, Discord, back up first) instead of going through every setting. Existing installs are not asked.
+- Settings opens on the essentials; Show all settings lists everything, and a "changed" mark shows what differs from the default.
+- History loads 50 entries at a time (Load older entries), and the Cleanup tab asks only for its last ten.
 ###2026.11.21
 - Fix: the space a restore needs was counted with the Cleanup quarantine and the folders on the "Leave these out" list, though neither is in the backup. On the test server it said 62 GB where the backup unpacks to about 31 GB, so a restore onto a smaller new drive could be refused for no reason. The free-space check before a backup counts the same way now, and nothing is counted twice when an excluded folder holds a cache that is left out anyway.
 ###2026.11.20
@@ -408,7 +416,7 @@ $dau_v = '?v=' . (int)@filemtime('/usr/local/emhttp/plugins/unraid-swiss-manager
 if (!defined('DAU_LIB_LOADED')) {
 define('DAU_LIB_LOADED', 1);
 
-define('DAU_VERSION',   '2026.11.21');   // the one version shown everywhere (date based, e.g. 2026.10.30a; Unraid compares it as a string)
+define('DAU_VERSION',   '2026.12.09');   // the one version shown everywhere (date based, e.g. 2026.10.30a; Unraid compares it as a string)
 define('DAU_NAME',      'Unraid Swiss Manager');
 define('DAU_ROOT',      '/usr/local/emhttp/plugins/unraid-swiss-manager');
 define('DAU_DIR',       '/boot/config/plugins/unraid-swiss-manager');
@@ -423,6 +431,7 @@ define('DAU_LOG',       '/var/log/unraid-swiss-manager.log');
 define('DAU_LOCK',      '/var/run/unraid-swiss-manager.lock');
 define('DAU_PROGRESS',  '/var/run/unraid-swiss-manager.progress');
 define('DAU_STOPFLAG',  '/var/run/unraid-swiss-manager.stop');
+define('DAU_SIZES',     '/var/run/unraid-swiss-manager.sizes.json');   // remembered folder sizes (RAM, gone after a reboot)
 define('DAU_PHP',       '/usr/bin/php');
 define('DAU_UPDSTATUS', '/var/lib/docker/unraid-update-status.json');
 define('DAU_DM',        '/usr/local/emhttp/plugins/dynamix.docker.manager');
@@ -433,6 +442,8 @@ define('DAU_PLUGLINKS', '/var/log/plugins');
 define('DAU_PLUGTMP',   '/tmp/plugins');
 define('DAU_PLUGBOOT',  '/boot/config/plugins');
 define('DAU_OSVERFILE', '/etc/unraid-version');
+define('DAU_ETC',       '/etc');
+define('DAU_CRONTAB_ROOT', '/var/spool/cron/crontabs/root');
 define('DAU_VARINI',    '/var/local/emhttp/var.ini');
 define('DAU_BOOT',      '/boot');
 define('DAU_REBOOT',    '/sbin/reboot');
@@ -725,7 +736,7 @@ foreach (['config', 'schedule', 'state', 'discord', 'backup', 'backups', 'restor
 }
 unset($__m, $__f);
 ]]></INLINE>
-<SHA256>9df821491f62b0dfe1295adf14ecf33b4e0f7de4ff5a7b44d70aa75dbbd3a592</SHA256>
+<SHA256>0c38ca25ba3b07616c6146a4ceff77b149b22fac689bc453768388054502c707</SHA256>
 </FILE>
 
 <FILE Name="&emhttp;/include/config.php" Mode="0644">
@@ -810,10 +821,10 @@ function dau_defaults() {
     /* notifications are held back during quiet hours and sent afterwards; failures and reboot notices can still come through */
     'quiet' => ['enabled' => false, 'days' => [0, 1, 2, 3, 4, 5, 6], 'start' => '23:00', 'end' => '07:00', 'urgent' => true],
     /* appdata cleanup: folders to look in, and Safe mode = unused folders are moved to a hidden quarantine folder instead of being deleted */
-    'appdata' => ['roots' => ['/mnt/user/appdata'], 'safe_mode' => true, 'ignore' => [], 'purge_days' => 0, 'report' => false, 'auto_clean' => false, 'keep_images' => false],
+    'appdata' => ['roots' => ['/mnt/user/appdata'], 'safe_mode' => true, 'ignore' => [], 'purge_days' => 0, 'report' => false, 'auto_clean' => false, 'keep_images' => false, 'auto_tidy' => true],
     /* scheduled backups of appdata and of the boot drive: see backups.php */
     'backups' => dau_bk_defaults(),
-    'ui' => ['theme' => 'auto', 'accent' => '#f15a2c', 'css' => '', 'widget' => true, 'menu_tab' => true],
+    'ui' => ['theme' => 'auto', 'accent' => '#f15a2c', 'css' => '', 'widget' => true, 'menu_tab' => true, 'setup_done' => false],
     'notify_unraid' => ['docker' => true, 'plugins' => false, 'os' => false],
     'history' => ['max_entries' => 200],
     'log'     => ['max_kb' => 1024],
@@ -979,9 +990,9 @@ function dau_sanitize_config(array $in, array $cur) {
     $cur['notify_unraid'] = dau_apply_spec($cur['notify_unraid'], $in['notify_unraid'], ['docker' => ['bool'], 'plugins' => ['bool'], 'os' => ['bool']]);
   }
   if (isset($in['quiet']) && is_array($in['quiet'])) $cur['quiet'] = dau_apply_spec($cur['quiet'], $in['quiet'], dau_window_spec() + ['urgent' => ['bool']]);
-  if (isset($in['appdata']) && is_array($in['appdata'])) $cur['appdata'] = dau_apply_spec($cur['appdata'], $in['appdata'], ['roots' => ['paths'], 'safe_mode' => ['bool'], 'ignore' => ['folders'], 'purge_days' => ['int', 0, 365], 'report' => ['bool'], 'auto_clean' => ['bool'], 'keep_images' => ['bool']]);
+  if (isset($in['appdata']) && is_array($in['appdata'])) $cur['appdata'] = dau_apply_spec($cur['appdata'], $in['appdata'], ['roots' => ['paths'], 'safe_mode' => ['bool'], 'ignore' => ['folders'], 'purge_days' => ['int', 0, 365], 'report' => ['bool'], 'auto_clean' => ['bool'], 'keep_images' => ['bool'], 'auto_tidy' => ['bool']]);
   if (isset($in['backups']) && is_array($in['backups'])) $cur['backups'] = dau_apply_spec($cur['backups'], $in['backups'], dau_bk_spec());
-  if (isset($in['ui']) && is_array($in['ui'])) $cur['ui'] = dau_apply_spec($cur['ui'], $in['ui'], ['theme' => ['enum', ['auto', 'dark', 'light', 'midnight']], 'accent' => ['color'], 'css' => ['css'], 'widget' => ['bool'], 'menu_tab' => ['bool']]);
+  if (isset($in['ui']) && is_array($in['ui'])) $cur['ui'] = dau_apply_spec($cur['ui'], $in['ui'], ['theme' => ['enum', ['auto', 'dark', 'light', 'midnight']], 'accent' => ['color'], 'css' => ['css'], 'widget' => ['bool'], 'menu_tab' => ['bool'], 'setup_done' => ['bool']]);
   if (isset($in['history']) && is_array($in['history'])) $cur['history'] = dau_apply_spec($cur['history'], $in['history'], ['max_entries' => ['int', 20, 1000]]);
   if (isset($in['log']) && is_array($in['log'])) $cur['log'] = dau_apply_spec($cur['log'], $in['log'], ['max_kb' => ['int', 64, 8192]]);
   if (isset($in['containers']) && is_array($in['containers'])) {
@@ -1054,6 +1065,7 @@ function dau_load_config(&$status = null) {
     $status = 'migrated';
   }
   $cfg = dau_sanitize_config($c, $def);
+  if (!isset($c['ui']['setup_done'])) $cfg['ui']['setup_done'] = true;      // a server set up before the first-run questions existed is not asked them
   /* sanitize ignores unknown top-level keys; carry the plugin per-item map through explicitly */
   if (is_array($c['plugins']['items'] ?? null)) {
     foreach ($c['plugins']['items'] as $f => $v) {
@@ -1120,7 +1132,7 @@ function dau_export_config() {
   return ['exported_at' => dau_ts_iso(dau_now()), 'plugin_version' => DAU_VERSION, 'secrets_included' => false, 'config' => $cfg];
 }
 ]]></INLINE>
-<SHA256>c81c1ee3d961cb5d7bf5651d6b0953045135fb8cb93d37a98a3059c6b58ff8cb</SHA256>
+<SHA256>c4f0e408b196de8117954caba458a1e94a33a6f4f1ea0d60ccff60c2a1448c01</SHA256>
 </FILE>
 
 <FILE Name="&emhttp;/include/schedule.php" Mode="0644">
@@ -4070,12 +4082,13 @@ function dau_cleanup_run(array $imageIds, array $containerNames, array $volumeNa
     if ($keep) { $k = dau_image_keep($okImg[$id]); if (!$k['ok']) { $out['failed'][] = ['what' => 'image ' . $label, 'why' => 'a copy could not be kept, so it was not removed: ' . $k['error']]; continue; } $out['kept'][] = $label; }
     $do('image ' . $label . ($dry && dau_image_keep_wanted($okImg[$id]) ? ' (a copy is kept in quarantine)' : ''), $okImg[$id]['size'], function () use ($refs) { return dau_docker(array_merge(['image', 'rm'], $refs), 120); });
   }
-  if ($cache) {      // unused build cache only: a cache record in use by a running build stays
-    if ($dry) $out['would'][] = 'Docker build cache (only what nothing uses)';
+  if ($cache) {      // unused build cache only: a cache record in use by a running build stays. 'old' = only what was not used for a week
+    $old = $cache === 'old'; $cl = $old ? 'Docker build cache not used for a week' : 'Docker build cache';
+    if ($dry) $out['would'][] = $cl . ($old ? '' : ' (only what nothing uses)');
     else {
-      $r = dau_docker(['builder', 'prune', '-f'], 900);
-      if ($r['code'] === 0) { $sz = preg_match('/Total(?: reclaimed space)?:\s*([\d.]+\s*[kKMGTP]?B)/', $r['out'], $m) ? dau_docker_bytes($m[1]) : 0; $out['removed'][] = 'Docker build cache'; $out['size_removed'] += $sz; }
-      else $out['failed'][] = ['what' => 'Docker build cache', 'why' => dau_clip(dau_redact(trim($r['err'])), 150) ?: 'Docker refused'];
+      $r = dau_docker(array_merge(['builder', 'prune', '-f'], $old ? ['--filter', 'until=168h'] : []), 900);
+      if ($r['code'] === 0) { $sz = preg_match('/Total(?: reclaimed space)?:\s*([\d.]+\s*[kKMGTP]?B)/', $r['out'], $m) ? dau_docker_bytes($m[1]) : 0; if (!$old || $sz > 0) { $out['removed'][] = $cl; $out['size_removed'] += $sz; } }
+      else $out['failed'][] = ['what' => $cl, 'why' => dau_clip(dau_redact(trim($r['err'])), 150) ?: 'Docker refused'];
     }
   }
   $out['freed'] = $out['size_removed'];           // kept for older callers; it is a measured-before size, not space read back from the disk
@@ -4132,7 +4145,7 @@ function dau_channel_install($ch, $force = false) {
   } finally { dau_lock_release($lock); }
 }
 ]]></INLINE>
-<SHA256>f78206dfd9273043b58a0626b9f98627f66d25044e909d869b8495d5c3920675</SHA256>
+<SHA256>3613feb66cd5a4ab10e76ea25cb1ab880364332398584cc56ac0409d545f874b</SHA256>
 </FILE>
 
 <FILE Name="&emhttp;/include/appdata.php" Mode="0644">
@@ -4205,6 +4218,69 @@ function dau_dir_size($p) {
 }
 
 /**
+ * Sizes of several folders, remembered between scans: du over a big folder can take a minute. A folder is measured again
+ * when it changed (its own time or inode), or when its size is older than 6 hours and this scan still has time for it
+ * (oldest first, at most $budget seconds). The list is kept in RAM, so a reboot measures everything once.
+ */
+function dau_sizes_measure(array $paths, $budget = 8) {
+  $cache = dau_read_json(DAU_SIZES, []); if (!is_array($cache)) $cache = [];
+  $now = time(); $out = []; $stale = []; $keep = [];
+  $fp = function ($p) { $st = @stat($p); return $st ? $st['mtime'] . ':' . $st['ino'] : ''; };
+  foreach ($paths as $p) {
+    $c = $cache[$p] ?? null; $f = $fp($p);
+    if (is_array($c) && ($c['f'] ?? '') === $f && $f !== '') { $out[$p] = (int)$c['s']; $keep[$p] = $c; if ($now - (int)($c['at'] ?? 0) > 6 * 3600) $stale[$p] = (int)($c['at'] ?? 0); continue; }
+    $out[$p] = dau_dir_size($p); $keep[$p] = ['f' => $f, 's' => $out[$p], 'at' => $now];
+  }
+  asort($stale); $t0 = microtime(true);
+  foreach (array_keys($stale) as $p) {
+    if (microtime(true) - $t0 >= $budget) break;
+    $out[$p] = dau_dir_size($p); $keep[$p] = ['f' => $fp($p), 's' => $out[$p], 'at' => time()];
+  }
+  if ($keep !== $cache) dau_write_json(DAU_SIZES, $keep);
+  return $out;
+}
+
+/**
+ * What outside Docker can use an appdata folder: User Scripts, cron, the go file and Compose projects.
+ * Returns [label => text]; each file is read up to 512 KB. Read once per scan.
+ */
+function dau_folder_users() {
+  $files = [];
+  foreach (glob(DAU_PLUGBOOT . '/user.scripts/scripts/*/script') ?: [] as $f) {
+    $n = trim((string)@file_get_contents(dirname($f) . '/name', false, null, 0, 200)) ?: basename(dirname($f));
+    $files['the User Script ' . $n] = $f;
+  }
+  foreach (glob(DAU_PLUGBOOT . '/compose.manager/projects/*', GLOB_ONLYDIR) ?: [] as $d) {
+    $n = trim((string)@file_get_contents($d . '/name', false, null, 0, 200)) ?: basename($d);
+    $dir = is_file($d . '/indirect') ? trim((string)@file_get_contents($d . '/indirect', false, null, 0, 1024)) : $d;     // a project kept somewhere else
+    foreach (['docker-compose.yml', 'docker-compose.yaml', 'compose.yml', 'compose.yaml', 'docker-compose.override.yml', '.env'] as $b) if ($dir !== '' && is_file($dir . '/' . $b)) $files['the Compose project ' . $n . ($b === 'docker-compose.override.yml' || $b === '.env' ? ' (' . $b . ')' : '')] = $dir . '/' . $b;
+  }
+  foreach (array_merge(glob(DAU_ETC . '/cron.d/*') ?: [], [DAU_CRONTAB_ROOT]) as $f) $files['a cron job (' . basename($f) . ')'] = $f;
+  $files['the go file'] = dirname(DAU_PLUGBOOT) . '/go';
+  $out = [];
+  foreach ($files as $label => $f) if (is_file($f) && !is_link($f)) { $t = (string)@file_get_contents($f, false, null, 0, 512 * 1024); if ($t !== '') $out[$label] = $t; }
+  return $out;
+}
+
+/** Which of those texts name this folder: ".../appdata/<name>" followed by the end of the path or a "/". */
+function dau_folder_used_by(array $users, $name) {
+  $re = '#appdata/' . preg_quote($name, '#') . '(?![A-Za-z0-9._-])#';
+  $by = []; foreach ($users as $label => $t) if (preg_match($re, $t)) $by[] = $label;
+  return $by;
+}
+
+/** The container a folder is probably part of by its name: "app-src" or "app_backups" next to a container called "app". '' if none. */
+function dau_folder_owner_guess($name, array $containers) {
+  $best = '';
+  foreach ($containers as $cn) {
+    $l = strlen($cn);
+    if ($l < 3 || strlen($name) <= $l + 1 || strncasecmp($name, $cn, $l) !== 0 || strpos('-_.', $name[$l]) === false) continue;
+    if ($l > strlen($best)) $best = $cn;
+  }
+  return $best;
+}
+
+/**
  * A copy by its name: a version, backup or date suffix ("app.v1.2", "app.bak-0.9", "app-old", "app_20261001", "app~").
  * Returns [base name, version or ''] or null.
  */
@@ -4230,7 +4306,7 @@ function dau_folder_copy_of($name, $root) {
  */
 function dau_mark_older_folder_copies(array &$orph) {
   $by = [];
-  foreach ($orph as $k => $o) { if ($o['copy_of'] !== '' || $o['tpl'] || $o['empty']) continue; $p = dau_folder_copy_parts($o['name']); if ($p) $by[$o['root'] . '|' . $p[0]][] = [$k, $p[1]]; }
+  foreach ($orph as $k => $o) { if ($o['copy_of'] !== '' || $o['tpl'] || $o['empty'] || ($o['owner_guess'] ?? '') !== '') continue; $p = dau_folder_copy_parts($o['name']); if ($p) $by[$o['root'] . '|' . $p[0]][] = [$k, $p[1]]; }
   foreach ($by as $key => $list) {
     if (count($list) < 2) continue;
     usort($list, function ($a, $b) use ($orph) {      // newest first: by version when both have one, else by the time they last changed
@@ -4259,13 +4335,13 @@ function dau_dir_empty($p) {
  * Orphaned appdata folders. A folder is an orphan when no container (any state) maps it or something inside it.
  * Mounts that cover the whole appdata share (e.g. /mnt/user) are shown but never count as ownership.
  */
-function dau_appdata_scan(?array $cfg = null) {
+function dau_appdata_scan(?array $cfg = null, $budget = 8) {
   $cfg = $cfg ?: dau_load_config();
   $roots = dau_appdata_roots($cfg);
   if (!$roots) return ['ok' => false, 'error' => 'No appdata folder is set up, or it does not exist. Add it under Settings > Cleanup.'];
   $mounts = dau_appdata_mounts();
   if ($mounts === null) return ['ok' => false, 'error' => 'The Docker service is not running, so it cannot be checked which folders are still in use. Nothing is offered for cleanup.'];
-  $tpls = dau_templates_read();
+  $tpls = dau_templates_read(); $users = dau_folder_users(); $cnames = array_column($mounts, 'name');
   $now = dau_now(); $orph = []; $busy = []; $prot = []; $broad = []; $ignored = [];
   $ign = array_flip($cfg['appdata']['ignore'] ?? []);
   $qroots = [];
@@ -4294,18 +4370,22 @@ function dau_appdata_scan(?array $cfg = null) {
       $row['recent'] = false;
       $row['by'] = array_values(array_unique($row['by'])); $row['tpl'] = array_values(array_unique($row['tpl']));
       $row['age'] = $st ? max(0, $now - (int)$st['mtime']) : 0;
+      if (!$row['by']) foreach (dau_folder_used_by($users, $e) as $u) $row['by'][] = $u;     // a script or Compose project that names it owns it too
       if ($row['by']) { $busy[] = ['name' => $e, 'by' => $row['by']]; continue; }
-      $row['size'] = dau_dir_size($path);
       $row['recent'] = $row['age'] < 30 * 86400;
       $row['empty'] = dau_dir_empty($path);
       $why = ['No container (running or stopped) uses this folder.']; if ($row['recent']) $why[] = 'It changed in the last 30 days, so something may still write to it.'; if ($row['tpl']) $why[] = 'A saved template (' . implode(', ', $row['tpl']) . ') still points here.';
       if ($row['empty']) $why = ['No container (running or stopped) uses this folder, and it is empty.'];     // nothing in it can be lost
       $row['copy_of'] = $row['tpl'] ? '' : dau_folder_copy_of($e, $root);      // "app.v1.2", "app.bak-3", "app-old" next to "app"
       if ($row['copy_of'] !== '' && !$row['empty']) $why = ['A copy of ' . $row['copy_of'] . ', which is still there next to it, and no container uses this copy.'];
-      $row['status'] = ($row['empty'] || $row['copy_of'] !== '' || (!$row['recent'] && !$row['tpl'])) ? 'eligible' : 'review'; $row['reason'] = implode(' ', $why);
+      $row['owner_guess'] = ($row['copy_of'] === '' && !$row['empty']) ? dau_folder_owner_guess($e, $cnames) : '';
+      if ($row['owner_guess'] !== '') $why = ['Its name starts with that of the container ' . $row['owner_guess'] . ', so it probably belongs to it (build files or backups, for example). No container maps it, so check before removing it.'];
+      $row['status'] = ($row['owner_guess'] === '' && ($row['empty'] || $row['copy_of'] !== '' || (!$row['recent'] && !$row['tpl']))) ? 'eligible' : 'review'; $row['reason'] = implode(' ', $why);
       $orph[] = $row;
     }
   }
+  $sizes = dau_sizes_measure(array_column($orph, 'path'), $budget);
+  foreach ($orph as $k => $o) $orph[$k]['size'] = (int)($sizes[$o['path']] ?? 0);
   dau_mark_older_folder_copies($orph);
   usort($orph, function ($a, $b) { return $b['size'] <=> $a['size']; });
   $total = 0; foreach ($orph as $o) $total += $o['size'];
@@ -4544,7 +4624,7 @@ function dau_cleanup_summary($a = null, $d = null) {
   return $sum;
 }
 ]]></INLINE>
-<SHA256>16d8a46d9a9c21ddc53410208f197a199c5b49eb6df671026e06857619191aaf</SHA256>
+<SHA256>ff5022c6e39682c24b38d3cdd25ebf41fa8f59be5f11c69e2d1a400a4ac10d98</SHA256>
 </FILE>
 
 <FILE Name="&emhttp;/include/remove.php" Mode="0644">
@@ -5005,7 +5085,7 @@ function dau_job_finish(array &$J) {
 /* ---------------- cleanup report (looks only; deletes nothing except quarantine that outlived its time, if you set one) ---------------- */
 
 function dau_cleanup_due(array $cfg, array $st, $now) {
-  if (empty($cfg['appdata']['report']) && empty($cfg['appdata']['auto_clean']) && (int)($cfg['appdata']['purge_days'] ?? 0) < 1) return false;
+  if (empty($cfg['appdata']['report']) && empty($cfg['appdata']['auto_clean']) && empty($cfg['appdata']['auto_tidy']) && (int)($cfg['appdata']['purge_days'] ?? 0) < 1) return false;
   return $now - (int)($st['cleanup']['at'] ?? 0) >= 86400;
 }
 
@@ -5037,11 +5117,35 @@ function dau_cleanup_auto(array $cfg) {
   return $res;
 }
 
+/**
+ * Tidy-up after app builds, every day: nameless images and older copies of images built here (never a downloaded image) that no container uses
+ * (at least an hour old, so a build that is still running keeps its image; the newest copy of each app is kept for a rollback),
+ * empty volumes, and build cache not used for a week. Never folders, never an image that can only be told apart by a person.
+ */
+function dau_cleanup_tidy() {
+  $d = dau_cleanup_scan();
+  if (empty($d['ok'])) return ['done' => [], 'failed' => [], 'size' => 0];
+  $cut = time() - 3600; $imgs = []; $vols = [];
+  foreach ($d['images'] as $i) if ($i['status'] === 'eligible' && (!empty($i['dangling']) || (!empty($i['older']) && !empty($i['local']))) && (int)($i['ts'] ?? 0) > 0 && (int)$i['ts'] < $cut) $imgs[] = $i['id'];
+  foreach ($d['volumes'] ?? [] as $v) if ($v['status'] === 'eligible' && !empty($v['empty'])) $vols[] = $v['name'];
+  $r = dau_cleanup_run($imgs, [], $vols, false, 'old');
+  return ['done' => array_map('ucfirst', $r['removed'] ?? []), 'failed' => $r['failed'] ?? [], 'size' => (int)($r['size_removed'] ?? 0)];
+}
+
 function dau_job_cleanup(array &$J) {
   $cfg = $J['cfg']; $prev = $J['st']['cleanup']; $now = dau_now();
   try {
     dau_quarantine_expire($cfg);
-    $sum = dau_cleanup_summary();
+    if (!empty($cfg['appdata']['auto_tidy'])) {
+      $t = dau_cleanup_tidy();
+      if ($t['done'] || $t['failed']) {
+        dau_history_add(['type' => 'cleanup', 'name' => 'Automatic tidy-up after builds', 'action' => 'cleanup', 'result' => $t['failed'] ? 'failed' : 'cleaned', 'started' => $now, 'finished' => dau_now(), 'trigger' => 'scheduled',
+          'message' => implode(', ', array_slice($t['done'], 0, 8)) . (count($t['done']) > 8 ? ' and ' . (count($t['done']) - 8) . ' more' : '') . ($t['size'] ? ' (about ' . dau_bytes_text($t['size']) . ')' : ''),
+          'error' => $t['failed'] ? $t['failed'][0]['what'] . ': ' . $t['failed'][0]['why'] : ''], $cfg['history']['max_entries']);
+        dau_log($t['failed'] ? 'warn' : 'info', 'cleanup', '-', 'tidy', $t['failed'] ? 'fail' : 'ok', count($t['done']) . ' removed, ' . count($t['failed']) . ' failed');
+      }
+    }
+    $sum = dau_cleanup_summary(dau_appdata_scan($cfg, 600));
     $sum['reported'] = $prev['reported'] ?? ''; $sum['reported_at'] = (int)($prev['reported_at'] ?? 0); $sum['auto_at'] = (int)($prev['auto_at'] ?? 0);
     /* Smart cleanup (safe) on schedule: once a week, only items marked Safe, folders to quarantine. Then the numbers are read again. */
     if (!empty($cfg['appdata']['auto_clean']) && $now - $sum['auto_at'] >= 7 * 86400) {
@@ -5224,7 +5328,7 @@ function dau_uninstall() {
   if (is_executable('/usr/local/sbin/update_cron')) dau_run(['/usr/local/sbin/update_cron'], 30);
 }
 ]]></INLINE>
-<SHA256>d50448632fcfd078586c0ce7d379763cc52cc1fb91361a0b5d9394bf5e396677</SHA256>
+<SHA256>673966b2fdffab27fefa6b7394e58653c0cd3264d4bcb0a7da465f0a34c9d612</SHA256>
 </FILE>
 
 <FILE Name="&emhttp;/include/api.php" Mode="0644">
@@ -5322,6 +5426,7 @@ switch ($action) {
       'stats' => dau_stats_summary($st), 'discord' => ['last_ok' => $st['discord']['last_ok'], 'last_error' => $st['discord']['last_error'], 'invalid' => $st['discord']['invalid']],
       'checked' => ['docker' => is_file(DAU_UPDSTATUS) ? filemtime(DAU_UPDSTATUS) : 0, 'plugins' => $st['plugins']['last_check'], 'os' => $st['os']['last_check']],
       'tick_installed' => is_file(DAU_CRON), 'channel' => dau_channel_current(),
+      'defaults' => dau_defaults(),        // the Settings tab marks what differs from these
     ];
     /* the tab being opened gets its rows in the same answer: the Docker tab then needs one request (one docker inspect), not two */
     $tab = (string)($_POST['tab'] ?? $_GET['tab'] ?? '');
@@ -5373,7 +5478,12 @@ switch ($action) {
   case 'appdata_peek': { out(dau_appdata_peek((string)($_POST['id'] ?? $_GET['id'] ?? ''))); }
   case 'volume_peek': { out(dau_volume_peek((string)($_POST['name'] ?? $_GET['name'] ?? ''))); }
   case 'container_logs': { out(dau_container_logs((string)($_POST['name'] ?? $_GET['name'] ?? ''))); }
-  case 'history': { out(['rows' => array_slice(dau_history_load(), 0, 200)]); }
+  case 'history': {      // newest first, in pages: ?limit=50&offset=50, optionally only one type (?type=cleanup)
+    $rows = dau_history_load(); $type = (string)($_GET['type'] ?? $_POST['type'] ?? '');
+    if ($type !== '') $rows = array_values(array_filter($rows, function ($e) use ($type) { return ($e['type'] ?? '') === $type; }));
+    $lim = max(1, min(200, (int)($_GET['limit'] ?? $_POST['limit'] ?? 200))); $off = max(0, (int)($_GET['offset'] ?? $_POST['offset'] ?? 0));
+    out(['rows' => array_slice($rows, $off, $lim), 'total' => count($rows), 'more' => count($rows) > $off + $lim]);
+  }
   case 'log': { out(['log' => dau_log_tail(300)]); }
   case 'status': {
     $o = ['run' => dau_run_info()];
@@ -5675,7 +5785,7 @@ switch ($action) {
   default: fail('Unknown action', 404);
 }
 ]]></INLINE>
-<SHA256>7195864e60d1abfa265e75511645fa8379572c01065d4c584e93ae904d32d54f</SHA256>
+<SHA256>ee82656d28ad5d45b3438337fbadf638b02532739073bbac4d7f1b4ec3eb52cc</SHA256>
 </FILE>
 
 <FILE Name="&emhttp;/images/unraid-swiss-manager.svg" Mode="0644">
@@ -6006,8 +6116,24 @@ exit(64);
   .dau .chero-acts .btn{flex:1 1 100%}
 }
 @media (prefers-reduced-motion:reduce){.dau .progress i,.dau .spinner,.dau .chip .dot,.dau .modal{animation:none}}
+/* Overview: what needs the person, one line each */
+.dau .todo{display:flex;align-items:center;gap:12px;padding:10px 0;border-top:1px solid var(--line)}
+.dau .todo:first-of-type{border-top:0}
+.dau .todo>.grow{flex:1;min-width:0}
+.dau .todo .dot{width:8px;height:8px;border-radius:50%;background:var(--muted);flex:none}
+.dau .todo.hot .dot{background:var(--accent)}
+.dau .todo.bad .dot{background:var(--bad)}
+.dau .todo>.btn{flex:none}
+@media (max-width:600px){.dau .todo{flex-wrap:wrap}.dau .todo>.btn{margin-left:20px}}
+/* first-run questions */
+.dau fieldset.q{border:0;margin:0 0 18px;padding:0;min-width:0}
+.dau fieldset.q>legend{font-weight:600;margin-bottom:8px;padding:0}
+.dau .choice{display:flex;gap:10px;align-items:flex-start;padding:8px 0;cursor:pointer;line-height:1.4}
+.dau .choice>input{margin-top:3px;flex:none}
+/* Settings: a setting that differs from the default */
+.dau .chg{font-size:11px;color:var(--accent-text);border:1px solid var(--b-acc);border-radius:999px;padding:0 6px;margin-left:6px;font-weight:500;white-space:nowrap}
 ]]></INLINE>
-<SHA256>7bbad91dfa817edd870fdc7f4b6f15da8a872b1040926258b3563e3e84baa011</SHA256>
+<SHA256>68519ffca40b441467299df05075186e5fbe3ffbb0cee58cc14f8f5595886d37</SHA256>
 </FILE>
 
 <FILE Name="&emhttp;/assets/app.js" Mode="0644">
@@ -6087,8 +6213,8 @@ exit(64);
     function keep(k) { return function (j) { if (j.error) S.loadErr = j.error; else { S.loadErr = ''; S[k] = j; } }; }
     if (want === 'os') jobs.push(api('os').then(keep('os')));
     if (want === 'backups') jobs.push(api('backups').then(keep('bk')));
-    if (want === 'cleanup') jobs.push(api('history').then(function (j) { S.hist = j.rows || []; }));
-    if (want === 'activity') { jobs.push(api('history').then(function (j) { S.hist = j.rows || []; })); jobs.push(api('log').then(function (j) { S.log = j.log || ''; })); }
+    if (want === 'cleanup') jobs.push(loadCleanHist());
+    if (want === 'activity') { jobs.push(api('history', { limit: 50 }).then(function (j) { if (!j.error) { S.hist = j.rows || []; S.hmore = !!j.more; S.htotal = j.total || 0; } })); jobs.push(api('log').then(function (j) { S.log = j.log || ''; })); }
     return Promise.all(jobs).then(render);
   }
   function startPoll() {
@@ -6272,8 +6398,74 @@ exit(64);
     });
     return h('div', null, h('h4', null, 'Updates per day (last 30 days)'), box, h('div', { class: 'inl sm muted' }, h('span', { class: 'key o' }), 'updated', h('span', { class: 'key f' }), 'failed'));
   }
+  /* ---------- what needs the person: one line each, with the button that deals with it ---------- */
+  function goTab(t) { S.tab = t; if (t === 'cleanup') { S.qr = null; S.tp = null; } load(t); }
+  function pl(n, one, many) { return n + ' ' + (n === 1 ? one : (many || one + 's')); }
+  /* both open the usual confirmation with the list; nothing starts before it is confirmed */
+  function updateDockerAll() {
+    api('docker').then(function (j) { if (j.error) { toast(j.error, true); return; } S.docker = { docker_up: j.docker_up, rows: j.rows || [] }; previewUpdate(S.docker.rows.filter(function (r) { return r.update === true && r.managed && !r.pinned && !r.skipped; }).map(function (r) { return r.name; })); });
+  }
+  function updatePluginsAll() {
+    api('plugins').then(function (j) { if (j.error) { toast(j.error, true); return; } S.plugins = j; confirmPlugins((j.rows || []).filter(function (r) { return r.latest && !r.self; }).map(function (r) { return r.file; })); });
+  }
+  function todo() {
+    var c = S.ov.cards, cfg = S.ov.config, d = S.ov.discord || {}, busy = S.ov.run.running, list = [];
+    function b(label, fn, pri) { return h('button', { class: 'btn sm' + (pri ? ' pri' : ''), disabled: busy, onclick: fn }, label); }
+    function item(cls, text, sub, btn) { list.push(h('div', { class: 'todo ' + cls }, h('i', { class: 'dot', 'aria-hidden': 'true' }), h('div', { class: 'grow' }, h('b', null, text), sub ? h('div', { class: 'muted sm' }, sub) : null), btn)); }
+    if (!cfg.ui.setup_done) item('hot', 'Set up automatic updates', 'Three questions: when to update, where to send notifications, and whether to back up first.', b('Start', setupWizard, true));
+    if (c.failures) item('bad', pl(c.failures, 'failure') + ' in the last 3 days', 'See what went wrong. Each entry says what to do next.', b('Show failures', function () { S.htype = 'all'; S.hres = 'failed'; goTab('activity'); }));
+    if (c.docker_updates) item('hot', pl(c.docker_updates, 'Docker update') + ' waiting', c.docker_auto ? 'Containers set to Auto update get them at their next scheduled run. Update all installs them now.' : 'No container is set to update on its own, so these wait for you.', b('Update all…', updateDockerAll, true));
+    if (c.plugin_updates) item('hot', pl(c.plugin_updates, 'plugin update') + ' waiting', 'Each plugin file is checked before it is installed.', b('Update all…', updatePluginsAll, true));
+    if (c.os_available) item('hot', 'Unraid OS ' + c.os_available + ' is available', 'Read the release notes before installing. It is never installed without your confirmation.', b('Open Unraid OS', function () { goTab('os'); }));
+    var safe = (c.cleanup || {}).safe || {};
+    if (safe.n) item('', bytes(safe.size) + ' can be freed safely', pl(safe.n, 'item') + ' nothing uses, marked Safe. Folders go to quarantine and can be restored.', b('Open Cleanup', function () { goTab('cleanup'); }));
+    if (cfg.discord.enabled && (!cfg.discord.webhook_set || d.invalid || d.last_error)) item('bad', 'Discord notifications are not working', !cfg.discord.webhook_set ? 'No webhook is saved.' : d.invalid ? 'Discord rejected the webhook: save it again.' : 'The last message could not be sent: ' + d.last_error, b('Open Settings', function () { goTab('settings'); }));
+    if (cfg.ui.setup_done && !c.next.length) item('', 'Nothing is scheduled', 'Updates are only looked for when you press Check now.', b('Set up automatic updates', setupWizard, true));
+    if (!list.length) return h('div', { class: 'panel todo-panel' }, h('div', { class: 'inl' }, h('span', { class: 'badge ok' }, 'All good'), h('span', { class: 'muted' }, 'Nothing needs you right now.' + (c.next.length ? ' The next check is ' + when(c.next[0].next) + '.' : ''))));
+    return h('div', { class: 'panel todo-panel' }, h('h3', null, icon('fa-check-square-o'), 'Needs you', h('span', { class: 'pill' }, list.length)), list);
+  }
+
+  /* ---------- first run: three questions fill in the settings ---------- */
+  function setupWizard() {
+    var m = modal('Set up automatic updates'), first = !S.ov.config.ui.setup_done;     // only the very first answer sets the containers; later each keeps its own choice
+    function opt(name, val, label, hint, on) { var r = h('input', { type: 'radio', name: name, value: val, checked: !!on }); return h('label', { class: 'choice' }, r, h('span', null, h('b', null, label), hint ? h('div', { class: 'muted sm' }, hint) : null)); }
+    var when1 = h('fieldset', { class: 'q' }, h('legend', null, '1. When should updates be installed?'),
+      opt('dau-when', 'nightly', 'Automatically, every night at 04:00', 'Docker containers and plugins. Unraid OS is never installed without you.' + (first ? '' : ' Containers keep the choice they have on the Docker tab.'), true),
+      opt('dau-when', 'weekly', 'Automatically, once a week (Sunday 04:00)'),
+      opt('dau-when', 'notify', 'Only tell me; I install updates myself', 'Updates are looked for every night and listed here.'));
+    var hook = h('input', { type: 'url', placeholder: 'https://discord.com/api/webhooks/…', style: 'width:100%', autocomplete: 'off' });
+    var q2 = h('fieldset', { class: 'q' }, h('legend', null, '2. Send notifications to Discord? (optional)'), hook,
+      h('div', { class: 'muted sm' }, cfgHint()), h('div', { class: 'muted sm' }, 'Unraid\'s own notifications are used either way.'));
+    var bk = h('input', { type: 'checkbox', checked: true });
+    var q3 = h('fieldset', { class: 'q' }, h('legend', null, '3. Back up first?'), h('label', { class: 'switch' }, bk, 'Save each container\'s settings before it is updated'),
+      h('div', { class: 'muted sm' }, 'Small and quick. Kept in /mnt/user/backups/unraid-swiss-manager (the newest 3).'));
+    function cfgHint() { return S.ov.config.discord.webhook_set ? 'A webhook is already saved; leave this empty to keep it.' : 'In Discord: channel settings > Integrations > Webhooks > New webhook > Copy URL.'; }
+    m.body.appendChild(when1); m.body.appendChild(q2); m.body.appendChild(q3);
+    var save = h('button', { class: 'btn pri', onclick: function () {
+      var w = (m.body.querySelector('input[name=dau-when]:checked') || {}).value || 'nightly', auto = w !== 'notify';
+      var c = JSON.parse(JSON.stringify(S.ov.config)), wk = w === 'weekly';
+      c.global.enabled = true; c.global.frequency = wk ? 'weekly' : 'daily'; c.global.time = '04:00'; c.global.weekday = 0;
+      c.plugins.check_enabled = true; c.plugins.auto_update = auto; c.plugins.default_policy = auto ? 'auto' : 'notify'; c.plugins.frequency = wk ? 'weekly' : 'daily'; c.plugins.time = '04:00'; c.plugins.weekday = 0;
+      c.global.backup.enabled = bk.checked; if (bk.checked) { c.global.backup.config = true; if (!c.global.backup.dest) c.global.backup.dest = '/mnt/user/backups/unraid-swiss-manager'; }
+      if (hook.value.trim()) { c.discord.enabled = true; c.discord.webhook_url = hook.value.trim(); }
+      c.ui.setup_done = true;
+      save.disabled = true;
+      act('save_config', { config: c }).then(function (j) {
+        if (j.error) { save.disabled = false; return; }
+        /* on the first run, containers nobody has set yet (Ignore) follow the answer; a container someone already set keeps its policy */
+        return (first ? api('docker') : Promise.resolve({ rows: [] })).then(function (dj) {
+          var names = (dj.rows || []).filter(function (r) { return r.managed && r.cfg && r.cfg.policy === 'ignore'; }).map(function (r) { return r.name; });
+          return names.length ? act('set_container', { names: names, data: { policy: auto ? 'auto' : 'notify' } }) : null;
+        }).then(function () { m.close(); toast('Set up. You can change any of this under Settings.'); S.draft = null; load(); });
+      });
+    } }, 'Save');
+    m.foot.appendChild(h('button', { class: 'btn', onclick: function () { m.close(); if (!S.ov.config.ui.setup_done) act('save_config', { config: { ui: { setup_done: true } } }).then(function () { S.draft = null; load(); }); } }, 'Not now'));
+    m.foot.appendChild(save);
+  }
+
   function vOverview() {
     var c = S.ov.cards, w = h('div');
+    w.appendChild(todo());
     w.appendChild(h('div', { class: 'cards' },
       card('Containers', c.containers, c.docker_auto + ' auto-update'),
       card('Docker updates', c.docker_updates, 'available now', c.docker_updates ? 'hot' : ''),
@@ -6789,7 +6981,7 @@ exit(64);
     var q = S.qr && S.qr.rows ? S.qr.rows : null;
     w.appendChild(csec('tpl', 'Saved templates', S.tp && S.tp.templates ? S.tp.templates.length + ' of removed containers' + (S.tp.backups.length ? ' · ' + S.tp.backups.length + ' backup(s)' : '') : 'loading', false, vTemplates()));
     w.appendChild(csec('qua', 'Quarantine', q ? (q.length ? q.length + ' item(s) · ' + bytes(q.reduce(function (s2, e) { return s2 + (+e.size || 0); }, 0)) : 'empty') : 'loading', false, vQuarantine()));
-    var hist = (S.hist || []).filter(function (e) { return e.type === 'cleanup'; }).slice(0, 10);
+    var hist = S.chist || [];
     if (hist.length) {
       var ht = h('table', { class: 'resp' }); ht.appendChild(h('thead', null, h('tr', null, h('th', null, 'Date'), h('th', null, 'Result'), h('th', null, 'What happened'))));
       var hb = h('tbody'); ht.appendChild(hb);
@@ -6891,7 +7083,7 @@ exit(64);
     jobs.then(function () {
       S.cbusy = false; res.fail = res.failed.length > 0; S.cresult = res;
       toast(res.done.length + ' cleaned, ' + res.skipped.length + ' skipped, ' + res.failed.length + ' failed.', res.fail);
-      api('history').then(function (h2) { S.hist = h2.rows || []; });
+      loadCleanHist();
       scanAll();
     });
   }
@@ -6967,9 +7159,14 @@ exit(64);
 
   /* ---------- Settings ---------- */
   function path(o, p) { var a = p.split('.'), x = o; for (var i = 0; i < a.length - 1; i++) x = x[a[i]]; return [x, a[a.length - 1]]; }
-  function fSwitch(label, p, hint) { var r = path(S.draft, p); var cb = h('input', { type: 'checkbox', checked: !!r[0][r[1]], onchange: function () { r[0][r[1]] = cb.checked; } }); return h('div', null, h('label', { class: 'switch' }, cb, label), hint ? h('div', { class: 'hint muted sm' }, hint) : null); }
-  function fNum(label, p, min, max, hint, unit) { var r = path(S.draft, p); var i = h('input', { type: 'number', min: min, max: max, value: r[0][r[1]], style: 'width:90px', onchange: function () { r[0][r[1]] = Math.max(min, Math.min(max, parseInt(i.value, 10) || 0)); } }); return h('div', { class: 'fld' }, h('label', null, label), h('div', { class: 'inl' }, i, unit ? h('span', { class: 'muted' }, unit) : null), hint ? h('span', { class: 'hint' }, hint) : null); }
-  function fText(label, p, hint, ph) { var r = path(S.draft, p); var i = h('input', { type: 'text', value: r[0][r[1]] || '', placeholder: ph || '', style: 'width:100%;max-width:420px', onchange: function () { r[0][r[1]] = i.value; } }); return h('div', { class: 'fld' }, h('label', null, label), i, hint ? h('span', { class: 'hint' }, hint) : null); }
+  /* a small "changed" mark next to a setting that differs from the default, so a changed setting is easy to find */
+  function chg(p) {
+    var dv = S.ov && S.ov.defaults; if (!dv) return null;
+    try { var a = p.split('.'), x = dv; for (var i = 0; i < a.length; i++) x = x[a[i]]; var r = path(S.draft, p), v = r[0][r[1]]; if (x === undefined || JSON.stringify(v) === JSON.stringify(x)) return null; return h('span', { class: 'chg', title: 'Changed from the default (' + (typeof x === 'boolean' ? (x ? 'on' : 'off') : x === '' ? 'empty' : x) + ')' }, 'changed'); } catch (e) { return null; }
+  }
+  function fSwitch(label, p, hint) { var r = path(S.draft, p); var cb = h('input', { type: 'checkbox', checked: !!r[0][r[1]], onchange: function () { r[0][r[1]] = cb.checked; } }); return h('div', null, h('label', { class: 'switch' }, cb, label, chg(p)), hint ? h('div', { class: 'hint muted sm' }, hint) : null); }
+  function fNum(label, p, min, max, hint, unit) { var r = path(S.draft, p); var i = h('input', { type: 'number', min: min, max: max, value: r[0][r[1]], style: 'width:90px', onchange: function () { r[0][r[1]] = Math.max(min, Math.min(max, parseInt(i.value, 10) || 0)); } }); return h('div', { class: 'fld' }, h('label', null, label, chg(p)), h('div', { class: 'inl' }, i, unit ? h('span', { class: 'muted' }, unit) : null), hint ? h('span', { class: 'hint' }, hint) : null); }
+  function fText(label, p, hint, ph) { var r = path(S.draft, p); var i = h('input', { type: 'text', value: r[0][r[1]] || '', placeholder: ph || '', style: 'width:100%;max-width:420px', onchange: function () { r[0][r[1]] = i.value; } }); return h('div', { class: 'fld' }, h('label', null, label, chg(p)), i, hint ? h('span', { class: 'hint' }, hint) : null); }
   function fSched(label, base) { var o = path(S.draft, base)[0][base.split('.').pop()]; var s = schedFields(o); var upd = function () { var v = s.get(); o.frequency = v.frequency; o.time = v.time; o.weekday = v.weekday; o.monthday = v.monthday; }; s.el.addEventListener('change', upd); s.el.addEventListener('input', upd); return h('div', { class: 'fld' }, h('label', null, label), s.el); }
   function fWindow(label, base, swLabel, hintText) {
     var w = path(S.draft, base)[0][base.split('.').pop()];
@@ -7108,8 +7305,46 @@ exit(64);
     w.appendChild(bkKind('appdata')); w.appendChild(bkKind('flash'));
     return w;
   }
+  function lsGet(k) { try { return window.localStorage.getItem('dau.' + k); } catch (e) { return null; } }
+  function lsSet(k, v) { try { window.localStorage.setItem('dau.' + k, v); } catch (e) { /* private window: it is only a convenience */ } }
+  function saveBar(w, extra) {
+    var d = S.draft, mark = h('span');
+    function markUp() { var on = isDirty(); mark.className = on ? 'badge warn' : 'muted sm'; mark.textContent = on ? 'Unsaved changes' : 'All changes saved'; }
+    markUp(); w.addEventListener('change', markUp); w.addEventListener('input', markUp);
+    w.appendChild(h('div', { class: 'cbar' }, h('div', { class: 'grow' }, mark), h('button', { class: 'btn pri', onclick: function () {
+      var cfg = JSON.parse(JSON.stringify(d)); delete cfg.containers; if (extra) extra(cfg);
+      act('save_config', { config: cfg }, 'Settings saved').then(function (j) { if (j.ok) { S.draft = null; load('settings'); } });
+    } }, 'Save settings'), h('button', { class: 'btn', onclick: function () { S.draft = JSON.parse(JSON.stringify(S.ov.config)); render(); } }, 'Discard changes')));
+  }
+  /* the settings most people need; everything else keeps its default and is one click away */
+  function vEssentials() {
+    var d = S.draft, w = h('div'), dc = S.ov.config.discord;
+    var OSM = { notify: 'only looked for and reported; it is never installed without you', install: 'installed in the maintenance window; you reboot', install_reboot: 'installed and rebooted in the maintenance window' };
+    w.appendChild(h('div', { class: 'inl', style: 'margin-bottom:12px' }, h('span', { class: 'grow muted' }, 'The settings most people need. Everything else has a sensible default.'),
+      h('button', { class: 'btn', onclick: setupWizard }, 'Answer the setup questions again'),
+      h('button', { class: 'btn', onclick: function () { S.allSettings = true; lsSet('allSettings', '1'); render(); } }, 'Show all settings')));
+    w.appendChild(h('div', { class: 'panel' }, h('h3', null, icon('fa-refresh'), 'Updates'), h('div', { class: 'grid2' },
+      h('div', null, fSwitch('Update Docker containers on a schedule', 'global.enabled', 'Containers set to Auto update are updated, those set to Notify only are reported. Each container\'s choice is on the Docker tab.'), fSched('When', 'global')),
+      h('div', null, fSwitch('Look for plugin updates on a schedule', 'plugins.check_enabled'),
+        fSwitch('Install plugin updates automatically', 'plugins.auto_update', 'Plugins run as root: switch this on only for plugins you trust. Each plugin\'s choice is on the Plugins tab.'),
+        fSwitch('Back up a container\'s settings before updating it', 'global.backup.enabled', d.global.backup.dest ? 'Kept in ' + d.global.backup.dest + '.' : 'Choose the folder under All settings > Docker: backups before update.'),
+        h('div', { class: 'muted sm' }, 'Unraid OS: ' + (OSM[d.os.mode] || d.os.mode) + '.')))));
+    w.appendChild(h('div', { class: 'panel' }, h('h3', null, icon('fa-bell-o'), 'Notifications'), h('div', { class: 'grid2' },
+      h('div', null, fSwitch('Send to Discord', 'discord.enabled', dc.webhook_set ? 'A webhook is saved.' : 'No webhook is saved yet: add it under All settings > Discord notifications, or with the setup questions.')),
+      h('div', null, fSwitch('Quiet hours (' + d.quiet.start + '–' + d.quiet.end + ')', 'quiet.enabled', 'Notifications wait until morning; failures still come through.')))));
+    w.appendChild(h('div', { class: 'panel' }, h('h3', null, icon('fa-trash-o'), 'Cleanup'), h('div', { class: 'grid2' },
+      h('div', null, fSwitch('Tidy up after app builds, every day', 'appdata.auto_tidy', 'Nameless images and older copies of images built here that no container uses (the newest copy of each app stays for a rollback), empty volumes, and build cache not used for a week. Never folders.')),
+      h('div', null, fSwitch('Smart cleanup (safe) every week', 'appdata.auto_clean', 'Also unused folders marked Safe, into quarantine. Items marked Check first are never touched.'),
+        fSwitch('Safe mode', 'appdata.safe_mode', 'Folders are moved to quarantine, never deleted, unless you switch this off.')))));
+    saveBar(w);
+    return w;
+  }
   function vSettings() {
+    if (S.allSettings === undefined) S.allSettings = lsGet('allSettings') === '1';
+    if (!S.allSettings) return vEssentials();
     var d = S.draft, w = h('div'); SECTIONS = [];
+    w.appendChild(h('div', { class: 'inl', style: 'margin-bottom:12px' }, h('span', { class: 'grow muted' }, 'All settings. A "changed" mark shows what differs from the default.'),
+      h('button', { class: 'btn', onclick: function () { S.allSettings = false; lsSet('allSettings', '0'); render(); } }, 'Show only the essentials')));
     var navSlot = h('div'); w.appendChild(navSlot);
     w.appendChild(section('Docker: default schedule', h('div', { class: 'grid2' },
       h('div', null, fSwitch('Check and update on a schedule', 'global.enabled', 'Applies to containers set to "Auto update" or "Notify only" that have no schedule of their own. Containers set to Ignore are never checked.'), fSched('Schedule', 'global'), fSwitch('Skip stopped containers', 'global.skip_stopped'), fSwitch('Send notifications', 'global.notify', 'Master switch; each container can also be muted.')),
@@ -7157,6 +7392,7 @@ exit(64);
     w.appendChild(section('Cleanup (appdata)', h('div', null,
       (function () { var t = h('textarea', { rows: 3, spellcheck: 'false', style: 'width:100%;max-width:420px;font-family:ui-monospace,Menlo,Consolas,monospace', 'aria-label': 'Appdata folders', oninput: function () { d.appdata.roots = t.value.split(/\n/).map(function (x) { return x.trim(); }).filter(Boolean); } }); t.value = (d.appdata.roots || []).join('\n'); return h('div', { class: 'fld' }, h('label', null, 'Appdata folders to check'), t, h('span', { class: 'hint' }, 'One folder per line, under /mnt. The Docker appdata share is /mnt/user/appdata on most servers.')); })(),
       fNum('Delete quarantined folders after', 'appdata.purge_days', 0, 365, '0 = never. Folders that stay in quarantine longer than this are deleted for good by the scheduled run.', 'days'),
+      fSwitch('Tidy up after app builds, every day', 'appdata.auto_tidy', 'Removes nameless images and older copies of images built on this server that no container uses (the newest copy of each app stays for a rollback, and anything less than an hour old stays), empty volumes, and build cache not used for a week. Never folders. Each run is listed under Cleanup history.'),
       fSwitch('Smart cleanup (safe) every week', 'appdata.auto_clean', 'The scheduled run cleans the items marked Safe once a week: folders go to quarantine, and nameless images, older image copies, empty volumes and unused build cache are removed. Items marked Check first are never touched. You get a notification with the list.'),
       fSwitch('Keep a copy of images built on this server', 'appdata.keep_images', 'Before such an image is removed (it cannot be downloaded again), it is saved to the quarantine, where Restore loads it back into Docker. Older copies are not kept. Uses disk space until you delete the copy.'),
       fSwitch('Weekly report of what could be freed', 'appdata.report', 'A Discord / Unraid notification (it follows your Docker notification settings) when there is something to clean up. It only looks; nothing is removed.'),
@@ -7173,13 +7409,7 @@ exit(64);
       h('p', { class: 'muted sm' }, 'The file holds every setting, including per-container ones, but never the Discord webhook.'))));
     w.appendChild(vChannel());
     navSlot.appendChild(secnav());
-    var mark = h('span');
-    function markUp() { var on = isDirty(); mark.className = on ? 'badge warn' : 'muted sm'; mark.textContent = on ? 'Unsaved changes' : 'All changes saved'; }
-    markUp(); w.addEventListener('change', markUp); w.addEventListener('input', markUp);
-    w.appendChild(h('div', { class: 'cbar' }, h('div', { class: 'grow' }, mark), h('button', { class: 'btn pri', onclick: function () {
-      var cfg = JSON.parse(JSON.stringify(d)); delete cfg.containers; if (url.value) cfg.discord.webhook_url = url.value;
-      act('save_config', { config: cfg }, 'Settings saved').then(function (j) { if (j.ok) { S.draft = null; load('settings'); } });
-    } }, 'Save settings'), h('button', { class: 'btn', onclick: function () { S.draft = JSON.parse(JSON.stringify(S.ov.config)); render(); } }, 'Discard changes')));
+    saveBar(w, function (cfg) { if (url.value) cfg.discord.webhook_url = url.value; });
     return w;
   }
   function pad2(n) { return (n < 10 ? '0' : '') + n; }
@@ -7256,6 +7486,14 @@ exit(64);
     return section('Plugin branch and force update', box);
   }
 
+  /* the Cleanup tab shows only the last ten cleanups, so it asks for just those */
+  function loadCleanHist() { return api('history', { type: 'cleanup', limit: 10 }).then(function (j) { if (!j.error) S.chist = j.rows || []; }); }
+  /* the Activity tab loads 50 entries at a time: the whole history can be large */
+  function moreHist() {
+    if (S.hbusy) return; S.hbusy = true;
+    api('history', { limit: 100, offset: (S.hist || []).length }).then(function (j) { S.hbusy = false; if (j.error) { toast(j.error, true); return; } S.hist = (S.hist || []).concat(j.rows || []); S.hmore = !!j.more; S.htotal = j.total || S.hist.length; render(); });
+  }
+
   /* ---------- Activity ---------- */
   function vActivity() {
     var w = h('div');
@@ -7272,7 +7510,7 @@ exit(64);
     var q = h('input', { type: 'search', placeholder: 'Search…', value: S.hq, oninput: function () { S.hq = q.value; var p = q.selectionStart; render(); var n = root.querySelector('input[type=search]'); if (n) { n.focus(); n.setSelectionRange(p, p); } } });
     var ft = h('select', { 'aria-label': 'Type', onchange: function () { S.htype = ft.value; render(); } }); TYPES.forEach(function (o) { ft.appendChild(h('option', { value: o[0], selected: o[0] === S.htype }, o[1])); });
     var fr = h('select', { 'aria-label': 'Result', onchange: function () { S.hres = fr.value; render(); } }); RES.forEach(function (o) { fr.appendChild(h('option', { value: o[0], selected: o[0] === S.hres }, o[1])); });
-    w.appendChild(h('div', { class: 'tools' }, q, ft, fr, h('span', { class: 'count' }, rows.length + ' of ' + S.hist.length + ' entries')));
+    w.appendChild(h('div', { class: 'tools' }, q, ft, fr, h('span', { class: 'count' }, rows.length + ' of ' + (S.htotal || S.hist.length) + ' entries' + (S.hmore ? ' (the newest ' + S.hist.length + ' are loaded)' : ''))));
     var t = h('table', { class: 'resp' }); t.appendChild(h('thead', null, h('tr', null, ['When', 'Type', 'Name', 'Result', 'Versions / images', 'Verification', 'Took', 'Details'].map(function (x) { return h('th', null, x); }))));
     var tb = h('tbody'); t.appendChild(tb);
     if (!S.hist.length) tb.appendChild(h('tr', null, h('td', { colspan: 8 }, empty('fa-history', 'Nothing recorded yet', 'Updates, backups, cleanups and removals are listed here once they happen.'))));
@@ -7285,7 +7523,8 @@ exit(64);
         h('td', { class: 'digest', 'data-l': 'Versions' }, from || to ? from + ' → ' + to : '-'), h('td', { 'data-l': 'Verification' }, e.verification ? h('span', { title: e.verification.detail }, e.verification.result) : '-'), h('td', { 'data-l': 'Took' }, e.duration ? dur(e.duration) : '-'),
         h('td', { 'data-l': 'Details' }, h('div', { class: 'sm' }, e.error || ''), e.message ? h('div', { class: 'muted sm' }, e.message) : null)));
     });
-    w.appendChild(h('div', { class: 'panel' }, h('h3', null, icon('fa-history'), 'History'), h('div', { class: 'tscroll' }, t)));
+    w.appendChild(h('div', { class: 'panel' }, h('h3', null, icon('fa-history'), 'History'), h('div', { class: 'tscroll' }, t),
+      S.hmore ? h('div', { class: 'inl', style: 'margin-top:12px' }, h('button', { class: 'btn', disabled: !!S.hbusy, onclick: moreHist }, 'Load older entries')) : null));
     w.appendChild(h('div', { class: 'panel' }, h('h3', null, icon('fa-file-text-o'), 'Log', h('span', { class: 'pill' }, 'last 300 lines')), h('pre', { class: 'log' }, S.log || 'The log is empty.')));
     return w;
   }
@@ -7293,7 +7532,7 @@ exit(64);
   load('overview').then(function () { if (S.ov && S.ov.run.running) startPoll(); return deepLink(); });
 })();
 ]]></INLINE>
-<SHA256>051f0fea9a99819adaa88df130aa807132b8cf2227b9e22d314942dc67bbc373</SHA256>
+<SHA256>0507562e1cbd93ddbbebe095cf4c6b05a5c23f58f34d9fb1e98733f84caabad7</SHA256>
 </FILE>
 
 <FILE Run="/bin/bash">

@@ -9,7 +9,7 @@ function dkenv(array $list, array $o = []) {
     $one = function ($n) use (&$D) { $c = $D['cs'][$n]; return ['Name' => "/$n", 'Id' => $c['id'] ?? "id-$n-0123456789abcdef", 'Image' => "sha256:$n", 'Config' => ['Image' => "r/$n"], 'State' => ['Status' => $c['state'], 'Running' => $c['state'] === 'running'], 'HostConfig' => ['NetworkMode' => $c['net'] ?? 'bridge'], 'Mounts' => isset($c['src']) ? [['Type' => 'bind', 'Source' => $c['src']]] : []]; };
     if ($a[1] === 'ps') return !empty($D['ps_fail']) ? ['code' => 1, 'err' => 'busy'] : ['out' => implode("\n", array_keys($D['cs'])) . "\n"];
     if ($a[1] === 'inspect') {
-      $want = array_slice($a, 2);
+      $want = array_slice($a, 2); if (($want[0] ?? '') === '-s') array_shift($want);      // the cleanup scan asks for sizes too
       if (count($want) === 1 && !isset($D['cs'][$want[0]])) return ['code' => 1];
       if (!empty($D['inspect_fail']) && (count($want) > 1 || empty($D['one_ok']))) return ['code' => 1, 'out' => '', 'err' => 'timeout'];
       return ['out' => json_encode(array_map($one, $want))];
@@ -423,4 +423,14 @@ t('tile: skipped and pinned items are not waiting, and "Checked" means a check',
   $st['plugins']['available'] = ['p.plg' => '2', 'q.plg' => '3']; $st['plugins']['skipped'] = ['q.plg' => '3']; $st['os']['last_check'] = 900; $st['last_run'] = 5000; dau_state_save($st);
   $j = api_call('widget'); eq($j['docker'], 1); eq($j['plugins'], 1); eq($j['checked'], 900);
   $p = file_get_contents(__DIR__ . '/../src/UnraidSwissManagerDash.page'); has($p, "r.state!=='pinned'&&r.state!=='skipped'"); has(file_get_contents(__DIR__ . '/../src/assets/app.js'), 'r.managed && !r.pinned && !r.skipped');
+});
+
+t('ui: Overview to-do list, first-run questions, essential settings and history pages are wired', function () {
+  $js = file_get_contents(__DIR__ . '/../src/assets/app.js');
+  foreach (['function todo()', 'w.appendChild(todo());', 'function setupWizard()', "setup_done: true", 'function vEssentials()', "'Show all settings'", "'Show only the essentials'", 'function chg(p)',
+            "api('history', { limit: 50 })", "type: 'cleanup', limit: 10", "'Load older entries'", "'appdata.auto_tidy'"] as $needle) has($js, $needle);
+  ok(strpos($js, 'S.hist || []).filter(function (e) { return e.type === \'cleanup\'') === false, 'the Cleanup tab asks the server for its own history');
+  /* the to-do buttons open the usual confirmations, they never start an update on their own */
+  ok(preg_match("/function updateDockerAll\(\) \{\n[^\n]*previewUpdate\(/", $js) === 1); ok(preg_match("/function updatePluginsAll\(\) \{\n[^\n]*confirmPlugins\(/", $js) === 1);
+  $css = file_get_contents(__DIR__ . '/../src/assets/app.css'); foreach (['.dau .todo{', '.dau .chg{', '.dau fieldset.q{'] as $n) has($css, $n);
 });

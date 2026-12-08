@@ -420,12 +420,13 @@ function dau_cleanup_run(array $imageIds, array $containerNames, array $volumeNa
     if ($keep) { $k = dau_image_keep($okImg[$id]); if (!$k['ok']) { $out['failed'][] = ['what' => 'image ' . $label, 'why' => 'a copy could not be kept, so it was not removed: ' . $k['error']]; continue; } $out['kept'][] = $label; }
     $do('image ' . $label . ($dry && dau_image_keep_wanted($okImg[$id]) ? ' (a copy is kept in quarantine)' : ''), $okImg[$id]['size'], function () use ($refs) { return dau_docker(array_merge(['image', 'rm'], $refs), 120); });
   }
-  if ($cache) {      // unused build cache only: a cache record in use by a running build stays
-    if ($dry) $out['would'][] = 'Docker build cache (only what nothing uses)';
+  if ($cache) {      // unused build cache only: a cache record in use by a running build stays. 'old' = only what was not used for a week
+    $old = $cache === 'old'; $cl = $old ? 'Docker build cache not used for a week' : 'Docker build cache';
+    if ($dry) $out['would'][] = $cl . ($old ? '' : ' (only what nothing uses)');
     else {
-      $r = dau_docker(['builder', 'prune', '-f'], 900);
-      if ($r['code'] === 0) { $sz = preg_match('/Total(?: reclaimed space)?:\s*([\d.]+\s*[kKMGTP]?B)/', $r['out'], $m) ? dau_docker_bytes($m[1]) : 0; $out['removed'][] = 'Docker build cache'; $out['size_removed'] += $sz; }
-      else $out['failed'][] = ['what' => 'Docker build cache', 'why' => dau_clip(dau_redact(trim($r['err'])), 150) ?: 'Docker refused'];
+      $r = dau_docker(array_merge(['builder', 'prune', '-f'], $old ? ['--filter', 'until=168h'] : []), 900);
+      if ($r['code'] === 0) { $sz = preg_match('/Total(?: reclaimed space)?:\s*([\d.]+\s*[kKMGTP]?B)/', $r['out'], $m) ? dau_docker_bytes($m[1]) : 0; if (!$old || $sz > 0) { $out['removed'][] = $cl; $out['size_removed'] += $sz; } }
+      else $out['failed'][] = ['what' => $cl, 'why' => dau_clip(dau_redact(trim($r['err'])), 150) ?: 'Docker refused'];
     }
   }
   $out['freed'] = $out['size_removed'];           // kept for older callers; it is a measured-before size, not space read back from the disk
