@@ -27,6 +27,7 @@ define('DAU_LOG',       '/var/log/unraid-swiss-manager.log');
 define('DAU_LOCK',      '/var/run/unraid-swiss-manager.lock');
 define('DAU_PROGRESS',  '/var/run/unraid-swiss-manager.progress');
 define('DAU_STOPFLAG',  '/var/run/unraid-swiss-manager.stop');
+define('DAU_SIZES',     '/var/run/unraid-swiss-manager.sizes.json');   // remembered folder sizes (RAM, gone after a reboot)
 define('DAU_PHP',       '/usr/bin/php');
 define('DAU_UPDSTATUS', '/var/lib/docker/unraid-update-status.json');
 define('DAU_DM',        '/usr/local/emhttp/plugins/dynamix.docker.manager');
@@ -37,6 +38,8 @@ define('DAU_PLUGLINKS', '/var/log/plugins');
 define('DAU_PLUGTMP',   '/tmp/plugins');
 define('DAU_PLUGBOOT',  '/boot/config/plugins');
 define('DAU_OSVERFILE', '/etc/unraid-version');
+define('DAU_ETC',       '/etc');
+define('DAU_CRONTAB_ROOT', '/var/spool/cron/crontabs/root');
 define('DAU_VARINI',    '/var/local/emhttp/var.ini');
 define('DAU_BOOT',      '/boot');
 define('DAU_REBOOT',    '/sbin/reboot');

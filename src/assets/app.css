@@ -258,3 +258,19 @@
   .dau .chero-acts .btn{flex:1 1 100%}
 }
 @media (prefers-reduced-motion:reduce){.dau .progress i,.dau .spinner,.dau .chip .dot,.dau .modal{animation:none}}
+/* Overview: what needs the person, one line each */
+.dau .todo{display:flex;align-items:center;gap:12px;padding:10px 0;border-top:1px solid var(--line)}
+.dau .todo:first-of-type{border-top:0}
+.dau .todo>.grow{flex:1;min-width:0}
+.dau .todo .dot{width:8px;height:8px;border-radius:50%;background:var(--muted);flex:none}
+.dau .todo.hot .dot{background:var(--accent)}
+.dau .todo.bad .dot{background:var(--bad)}
+.dau .todo>.btn{flex:none}
+@media (max-width:600px){.dau .todo{flex-wrap:wrap}.dau .todo>.btn{margin-left:20px}}
+/* first-run questions */
+.dau fieldset.q{border:0;margin:0 0 18px;padding:0;min-width:0}
+.dau fieldset.q>legend{font-weight:600;margin-bottom:8px;padding:0}
+.dau .choice{display:flex;gap:10px;align-items:flex-start;padding:8px 0;cursor:pointer;line-height:1.4}
+.dau .choice>input{margin-top:3px;flex:none}
+/* Settings: a setting that differs from the default */
+.dau .chg{font-size:11px;color:var(--accent-text);border:1px solid var(--b-acc);border-radius:999px;padding:0 6px;margin-left:6px;font-weight:500;white-space:nowrap}
