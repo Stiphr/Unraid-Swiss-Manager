@@ -1,3 +1,6 @@
+###2026.12.09b
+- Faster updates. When several containers update, the images of the next two download in the background while the current one is recreated and checked, so most of the wait for downloads overlaps (only downloads; nothing is downloaded ahead when Docker is low on space).
+- The pause between updates (10 s per container, 30 s per plugin by default) now applies to scheduled runs only. When you click Update, the next one starts right away: 33 containers wait 5 minutes less.
 ###2026.12.09a
 - Fix: a big folder that changed (a backups folder an app writes to, for example) was measured again in full when the Cleanup tab opened, which took 70 seconds on the test server. It now keeps its last size and is measured again only while the scan has time (about 4 seconds); du is stopped when the time is up. The daily scheduled run measures every folder in full.
 ###2026.12.09

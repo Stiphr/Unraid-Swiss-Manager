@@ -2,7 +2,7 @@
 <!DOCTYPE PLUGIN [
 <!ENTITY name    "unraid-swiss-manager">
 <!ENTITY author  "Stiphr">
-<!ENTITY version "2026.12.09a">
+<!ENTITY version "2026.12.09b">
 <!ENTITY emhttp  "/usr/local/emhttp/plugins/&name;">
 <!ENTITY flash   "/boot/config/plugins/&name;">
 <!ENTITY pluginURL "https://raw.githubusercontent.com/Stiphr/Unraid-Swiss-Manager/refs/heads/stable/unraid-swiss-manager.plg">
@@ -10,6 +10,9 @@
 <PLUGIN name="&name;" author="&author;" version="&version;" pluginURL="&pluginURL;" launch="Settings/UnraidSwissManager" min="6.9.0" icon="unraid-swiss-manager.png">
 
 <CHANGES>
+###2026.12.09b
+- Faster updates. When several containers update, the images of the next two download in the background while the current one is recreated and checked, so most of the wait for downloads overlaps (only downloads; nothing is downloaded ahead when Docker is low on space).
+- The pause between updates (10 s per container, 30 s per plugin by default) now applies to scheduled runs only. When you click Update, the next one starts right away: 33 containers wait 5 minutes less.
 ###2026.12.09a
 - Fix: a big folder that changed (a backups folder an app writes to, for example) was measured again in full when the Cleanup tab opened, which took 70 seconds on the test server. It now keeps its last size and is measured again only while the scan has time (about 4 seconds); du is stopped when the time is up. The daily scheduled run measures every folder in full.
 ###2026.12.09
@@ -418,7 +421,7 @@ $dau_v = '?v=' . (int)@filemtime('/usr/local/emhttp/plugins/unraid-swiss-manager
 if (!defined('DAU_LIB_LOADED')) {
 define('DAU_LIB_LOADED', 1);
 
-define('DAU_VERSION',   '2026.12.09a');   // the one version shown everywhere (date based, e.g. 2026.10.30a; Unraid compares it as a string)
+define('DAU_VERSION',   '2026.12.09b');   // the one version shown everywhere (date based, e.g. 2026.10.30a; Unraid compares it as a string)
 define('DAU_NAME',      'Unraid Swiss Manager');
 define('DAU_ROOT',      '/usr/local/emhttp/plugins/unraid-swiss-manager');
 define('DAU_DIR',       '/boot/config/plugins/unraid-swiss-manager');
@@ -687,6 +690,13 @@ function dau_run_info() {
 
 function dau_stop_requested() { clearstatcache(true, DAU_STOPFLAG); return is_file(DAU_STOPFLAG); }
 
+/** Start a command in the background without waiting for it; its output is discarded. */
+function dau_run_bg(array $argv) {
+  if (isset($GLOBALS['DAU_EXEC_MOCK'])) { call_user_func($GLOBALS['DAU_EXEC_MOCK'], array_merge(['bg'], $argv), null); return true; }
+  exec('nohup ' . implode(' ', array_map('escapeshellarg', $argv)) . ' > /dev/null 2>&1 &');
+  return true;
+}
+
 /** Start run.php in the background (used by the web UI). Returns false if a job is already running. */
 function dau_spawn(array $args) {
   if (dau_run_info()['running']) return false;
@@ -738,7 +748,7 @@ foreach (['config', 'schedule', 'state', 'discord', 'backup', 'backups', 'restor
 }
 unset($__m, $__f);
 ]]></INLINE>
-<SHA256>d1387affcb7e7c6b791b209a46e58f026b16439329c71ab8c22cd80be303f651</SHA256>
+<SHA256>674776b862c7fff0bf02b2e51d1f4e6ea35ea3d0271ad7e8fbbca308fee45c90</SHA256>
 </FILE>
 
 <FILE Name="&emhttp;/include/config.php" Mode="0644">
@@ -2940,6 +2950,7 @@ function dau_docker_verify($name, $expectedImageId, $expectRunning, $timeout) {
 /* ---------- the update ---------- */
 
 function dau_docker_free_bytes() {
+  if (isset($GLOBALS['DAU_FREE_MOCK'])) return $GLOBALS['DAU_FREE_MOCK'];      // tests
   $p = is_dir('/var/lib/docker') ? '/var/lib/docker' : '/';
   $f = @disk_free_space($p);
   return $f === false ? null : (float)$f;
@@ -3051,6 +3062,24 @@ function dau_docker_update(array $cfg, $name, array $c) {
   return $done();
 }
 
+/**
+ * Download ahead: while one container is recreated and checked, the images of the next DAU_PULL_AHEAD containers are
+ * already downloading in the background. Only downloads; no container is touched. Docker shares a download that is
+ * already running, so the update's own pull then waits for it or finds the image ready. Nothing is started when Docker
+ * is low on space (the warning level in Settings), so this never fills the disk ahead of the per-update check.
+ */
+const DAU_PULL_AHEAD = 2;
+function dau_docker_pull_ahead(array $cfg, array $todo, $pos, array &$started) {
+  $g = $cfg['global'];
+  for ($k = $pos + 1; $k <= $pos + DAU_PULL_AHEAD && $k < count($todo); $k++) {
+    $img = (string)($todo[$k][0]['image'] ?? '');
+    if ($img === '' || isset($started[$img]) || !dau_valid_image_ref($img)) continue;
+    if (!empty($g['disk_check'])) { $free = dau_docker_free_bytes(); if ($free !== null && $free < max(DAU_MIN_FREE_BYTES, (float)$g['min_free_gb'] * 1073741824)) return; }
+    $started[$img] = true;
+    dau_run_bg([dau_bin('docker'), 'pull', '-q', $img]);
+  }
+}
+
 /** The steps of one container update, for the progress display. */
 function dau_docker_steps(array $cfg, $name) {
   $s = !empty($cfg['global']['backup']['enabled']) && !empty(dau_container_cfg($cfg, $name)['backup']) ? [['backup', 'Back up']] : [];
@@ -3074,7 +3103,7 @@ function dau_docker_retry_after_failure(array $cfg, array &$st, $name, array $c,
   return 'scheduled';
 }
 ]]></INLINE>
-<SHA256>1dc5a1f737436ebab0fdce68961950051243483938e489513589d6c2b4c73e57</SHA256>
+<SHA256>954c81121f12370bd098c8bec4018ea013f196b7a1f154b2f51f23c8464ec17e</SHA256>
 </FILE>
 
 <FILE Name="&emhttp;/include/plugins.php" Mode="0644">
@@ -4849,8 +4878,8 @@ function dau_job_docker(array &$J, array $opts) {
   $i = 0; $total = count($todo);
   $todo = dau_docker_order($todo, $cfg);          // "update after" dependencies first
   if ($todo && !dau_bk_before_update($J, 'Docker')) { $J['sum']['docker']['skipped'] += count($todo); $todo = []; }      // a required backup failed: install nothing
-  $failedNow = [];
-  foreach ($todo as list($c, $ev, $silent)) {
+  $failedNow = []; $todo = array_values($todo); $ahead = [];
+  foreach ($todo as $pos => list($c, $ev, $silent)) {
     if (dau_stop_requested()) { dau_log('warn', 'job', '-', 'stop', 'info', 'Stopped on request; remaining containers were not updated.'); break; }
     $n = $c['name'];
     $bad = array_values(array_filter((array)dau_container_cfg($cfg, $n)['after'], function ($d) use ($failedNow) { return !empty($failedNow[$d]); }));
@@ -4859,7 +4888,8 @@ function dau_job_docker(array &$J, array $opts) {
       dau_log('warn', 'docker', $n, 'update', 'skip', 'dependency failed: ' . implode(', ', $bad));
       continue;
     }
-    if ($i++ > 0 && (int)$g['delay'] > 0) dau_sleep((int)$g['delay']);
+    dau_docker_pull_ahead($cfg, $todo, $pos, $ahead);
+    if ($i++ > 0 && !$manual && (int)$g['delay'] > 0) dau_sleep((int)$g['delay']);      // the pause is for scheduled runs; not when you clicked Update
     $c['allow_major'] = in_array($n, (array)($opts['allow_major'] ?? []), true);
     dau_phase("Updating $n", ['done' => $i - 1, 'total' => $total, 'current' => $n, 'steps' => dau_docker_steps($cfg, $n), 'stage' => '']);
     dau_mark_current($J['st'], 'docker', $n, dau_now(), ['was_running' => $c['state'] === 'running']);
@@ -4962,7 +4992,7 @@ function dau_job_plugins(array &$J, array $opts) {
   $i = 0;
   foreach ($todo as list($p, $latest)) {
     if (dau_stop_requested()) break;
-    if ($i++ > 0 && (int)$pc['delay'] > 0) dau_sleep((int)$pc['delay']);
+    if ($i++ > 0 && !$manual && (int)$pc['delay'] > 0) dau_sleep((int)$pc['delay']);      // scheduled runs only
     dau_phase('Updating plugin ' . $p['name'], ['current' => $p['name']]);
     dau_mark_current($J['st'], 'plugin', $p['name'], dau_now());
     $res = dau_plugin_update($cfg, $p, $latest);
@@ -5346,7 +5376,7 @@ function dau_uninstall() {
   if (is_executable('/usr/local/sbin/update_cron')) dau_run(['/usr/local/sbin/update_cron'], 30);
 }
 ]]></INLINE>
-<SHA256>673966b2fdffab27fefa6b7394e58653c0cd3264d4bcb0a7da465f0a34c9d612</SHA256>
+<SHA256>f95cfeec9ec7ad274eebde8f09cda520be52054c06ac94dea335fcee6f314b8d</SHA256>
 </FILE>
 
 <FILE Name="&emhttp;/include/api.php" Mode="0644">
@@ -7366,7 +7396,7 @@ exit(64);
     var navSlot = h('div'); w.appendChild(navSlot);
     w.appendChild(section('Docker: default schedule', h('div', { class: 'grid2' },
       h('div', null, fSwitch('Check and update on a schedule', 'global.enabled', 'Applies to containers set to "Auto update" or "Notify only" that have no schedule of their own. Containers set to Ignore are never checked.'), fSched('Schedule', 'global'), fSwitch('Skip stopped containers', 'global.skip_stopped'), fSwitch('Send notifications', 'global.notify', 'Master switch; each container can also be muted.')),
-      h('div', null, fNum('Update delay (hours)', 'global.update_delay_hours', 0, 720, '0 = immediately. 24 = one day, 72 = three days, 168 = seven days. Counted from when an image was first seen.'), fNum('Pause between updates', 'global.delay', 0, 600, null, 'seconds'), fWindow('Maintenance window', 'global.window')))));
+      h('div', null, fNum('Update delay (hours)', 'global.update_delay_hours', 0, 720, '0 = immediately. 24 = one day, 72 = three days, 168 = seven days. Counted from when an image was first seen.'), fNum('Pause between updates', 'global.delay', 0, 600, 'Scheduled runs only. When you click Update, containers follow each other without a pause.', 'seconds'), fWindow('Maintenance window', 'global.window')))));
     w.appendChild(section('Docker: safety', h('div', { class: 'grid2' },
       h('div', null, fSwitch('Verify after update (state and health)', 'global.verify.enabled', 'A container without a health check is not treated as failed.'), fNum('Verification timeout', 'global.verify.timeout', 10, 900, null, 'seconds'), fSwitch('Check free disk space before pulling', 'global.disk_check'), fNum('Warn below', 'global.min_free_gb', 0, 500, null, 'GB free')),
       h('div', null, fNum('Retry failed pulls up to', 'global.retry.max', 0, 5, 'Only network/registry errors that left the container untouched are retried. Never retries once the container was changed.', 'times'), fNum('Retry interval', 'global.retry.interval_min', 5, 1440, null, 'minutes'), fSwitch('Remove the old image after a verified update', 'global.cleanup', 'Only that one image, and only if nothing else uses it. Never a broad prune.')))));
@@ -7377,7 +7407,7 @@ exit(64);
     w.appendChild(section('Plugins', h('div', { class: 'grid2' },
       h('div', null, fSwitch('Check for plugin updates on a schedule', 'plugins.check_enabled'), fSched('Schedule', 'plugins'), fSwitch('Install updates automatically (plugins set to Auto update)', 'plugins.auto_update', 'OFF by default. Plugins run as root: only enable this for plugins you trust.'),
         (function () { var s = h('select', { onchange: function () { d.plugins.default_policy = s.value; } }); POL.forEach(function (p) { s.appendChild(h('option', { value: p[0], selected: d.plugins.default_policy === p[0] }, p[1])); }); return h('div', { class: 'fld' }, h('label', null, 'Policy for plugins without their own'), s); })()),
-      h('div', null, fNum('Wait after a new version appears', 'plugins.delay_hours', 0, 720, null, 'hours'), fNum('Pause between plugins', 'plugins.delay', 0, 600, null, 'seconds'), fWindow('Maintenance window', 'plugins.window')))));
+      h('div', null, fNum('Wait after a new version appears', 'plugins.delay_hours', 0, 720, null, 'hours'), fNum('Pause between plugins', 'plugins.delay', 0, 600, 'Scheduled runs only.', 'seconds'), fWindow('Maintenance window', 'plugins.window')))));
     w.appendChild(section('Unraid OS', h('div', null,
       h('div', { class: 'grid2' },
         h('div', null, fSwitch('Check for OS updates on a schedule', 'os.check_enabled', 'Needed for everything below.'), fSched('Schedule', 'os'), osModeField()),
@@ -7550,7 +7580,7 @@ exit(64);
   load('overview').then(function () { if (S.ov && S.ov.run.running) startPoll(); return deepLink(); });
 })();
 ]]></INLINE>
-<SHA256>0507562e1cbd93ddbbebe095cf4c6b05a5c23f58f34d9fb1e98733f84caabad7</SHA256>
+<SHA256>b2f0f7b9a88c8faaa53e02aa572cdd2a4d83ae46b26ec7e1359b6cffd8239e59</SHA256>
 </FILE>
 
 <FILE Run="/bin/bash">

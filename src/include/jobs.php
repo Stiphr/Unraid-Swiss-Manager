@@ -74,8 +74,8 @@ function dau_job_docker(array &$J, array $opts) {
   $i = 0; $total = count($todo);
   $todo = dau_docker_order($todo, $cfg);          // "update after" dependencies first
   if ($todo && !dau_bk_before_update($J, 'Docker')) { $J['sum']['docker']['skipped'] += count($todo); $todo = []; }      // a required backup failed: install nothing
-  $failedNow = [];
-  foreach ($todo as list($c, $ev, $silent)) {
+  $failedNow = []; $todo = array_values($todo); $ahead = [];
+  foreach ($todo as $pos => list($c, $ev, $silent)) {
     if (dau_stop_requested()) { dau_log('warn', 'job', '-', 'stop', 'info', 'Stopped on request; remaining containers were not updated.'); break; }
     $n = $c['name'];
     $bad = array_values(array_filter((array)dau_container_cfg($cfg, $n)['after'], function ($d) use ($failedNow) { return !empty($failedNow[$d]); }));
@@ -84,7 +84,8 @@ function dau_job_docker(array &$J, array $opts) {
       dau_log('warn', 'docker', $n, 'update', 'skip', 'dependency failed: ' . implode(', ', $bad));
       continue;
     }
-    if ($i++ > 0 && (int)$g['delay'] > 0) dau_sleep((int)$g['delay']);
+    dau_docker_pull_ahead($cfg, $todo, $pos, $ahead);
+    if ($i++ > 0 && !$manual && (int)$g['delay'] > 0) dau_sleep((int)$g['delay']);      // the pause is for scheduled runs; not when you clicked Update
     $c['allow_major'] = in_array($n, (array)($opts['allow_major'] ?? []), true);
     dau_phase("Updating $n", ['done' => $i - 1, 'total' => $total, 'current' => $n, 'steps' => dau_docker_steps($cfg, $n), 'stage' => '']);
     dau_mark_current($J['st'], 'docker', $n, dau_now(), ['was_running' => $c['state'] === 'running']);
@@ -187,7 +188,7 @@ function dau_job_plugins(array &$J, array $opts) {
   $i = 0;
   foreach ($todo as list($p, $latest)) {
     if (dau_stop_requested()) break;
-    if ($i++ > 0 && (int)$pc['delay'] > 0) dau_sleep((int)$pc['delay']);
+    if ($i++ > 0 && !$manual && (int)$pc['delay'] > 0) dau_sleep((int)$pc['delay']);      // scheduled runs only
     dau_phase('Updating plugin ' . $p['name'], ['current' => $p['name']]);
     dau_mark_current($J['st'], 'plugin', $p['name'], dau_now());
     $res = dau_plugin_update($cfg, $p, $latest);
