@@ -6,6 +6,7 @@
 - New: first-run setup. A new install answers three questions (when to update, Discord, back up first) instead of going through every setting. Existing installs are not asked.
 - Settings opens on the essentials; Show all settings lists everything, and a "changed" mark shows what differs from the default.
 - History loads 50 entries at a time (Load older entries), and the Cleanup tab asks only for its last ten.
+- Fix (b2): a big folder that changed (a backups folder an app writes to, for example) was measured again in full when the Cleanup tab opened, which took 70 seconds on the test server. It now keeps its last size and is measured again only while the scan has time (about 4 seconds); du is stopped when the time is up. The daily scheduled run measures every folder in full.
 ###2026.11.21
 - Fix: the space a restore needs was counted with the Cleanup quarantine and the folders on the "Leave these out" list, though neither is in the backup. On the test server it said 62 GB where the backup unpacks to about 31 GB, so a restore onto a smaller new drive could be refused for no reason. The free-space check before a backup counts the same way now, and nothing is counted twice when an excluded folder holds a cache that is left out anyway.
 ###2026.11.20
