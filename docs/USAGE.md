@@ -39,6 +39,8 @@ Containers can have their own schedule, delay, notification toggle, *critical* f
 5. Verification (does not rely on exit codes): new image in use, container running and stable, health check if one exists, up to a timeout. Results: *healthy*, *running (no health check)*, *timeout (still starting)*, *unhealthy*, *failed to start*, *image mismatch*. A container with no health check is **not** a failure.
 6. Only after a verified success, the one replaced image is removed (`docker image rm`, never forced, never a prune). On failure the old image is kept.
 
+**Several containers at once**: they are recreated one at a time, in dependency order, but the images of the next two are already downloading in the background meanwhile (downloads only; no container is touched early, and nothing is downloaded ahead when Docker is below the low-space warning level). *Pause between updates* (and *Pause between plugins*) applies to scheduled runs only: when you click Update, the next one starts right away.
+
 **Update delay**: 0 / 24 h / 3 d / 7 d / custom, counted from the moment a given image digest was first seen. Repeated checks never reset it; a *new* digest starts a new delay. If the digest is unknown and a delay is set, the update is not applied automatically.
 
 **Maintenance window**: optional days + start/end (overnight windows allowed). Outside it, updates wait; manual updates ignore it.
