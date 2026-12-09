@@ -64,3 +64,15 @@ t('api: import accepts an export file and keeps a copy of the old settings', fun
 });
 
 t('cleanup api test helper files', function () { @unlink('/usr/local/emhttp/plugins/unraid-swiss-manager'); @unlink(sys_get_temp_dir() . '/dau-api-pre.php'); ok(true); });
+
+t('api: history comes in pages, optionally of one type', function () {
+  for ($i = 0; $i < 7; $i++) dau_history_add(['type' => $i % 2 ? 'cleanup' : 'docker', 'name' => "e$i", 'action' => 'update', 'result' => 'updated', 'started' => dau_now(), 'finished' => dau_now() + $i], 200);
+  $a = api_call('history', ['limit' => '3']); eq(count($a['rows']), 3); eq($a['total'], 7); eq($a['more'], true);
+  $b = api_call('history', ['limit' => '3', 'offset' => '6']); eq(count($b['rows']), 1); eq($b['more'], false);
+  $c = api_call('history', ['type' => 'cleanup', 'limit' => '10']); eq($c['total'], 3); eq(array_unique(array_column($c['rows'], 'type')), ['cleanup']);
+  eq(count(api_call('history')['rows']), 7, 'without a limit: as before');
+});
+
+t('api: the overview carries the defaults, so Settings can mark what was changed', function () {
+  $o = api_call('overview'); eq($o['defaults']['appdata']['auto_tidy'], true); ok(!isset($o['defaults']['discord']['webhook_url']), 'never a secret');
+});

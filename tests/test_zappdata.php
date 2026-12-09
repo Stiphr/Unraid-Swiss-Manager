@@ -9,7 +9,7 @@ function adenv(array $mounts, array $o = []) {
   @mkdir("$root/nested/sub", 0755, true);
   @symlink('/tmp', "$root/linked"); @mkdir("$root/.hidden", 0755, true);
   file_put_contents("$root/plain-file.txt", 'x');
-  $cfg = dau_defaults(); $cfg['appdata'] = ['roots' => [$root], 'safe_mode' => $o['safe'] ?? true]; dau_save_config($cfg);
+  $cfg = dau_defaults(); $cfg['appdata'] = ['roots' => [$root], 'safe_mode' => $o['safe'] ?? true, 'auto_tidy' => $o['tidy'] ?? false]; dau_save_config($cfg);      // the daily tidy-up has its own test
   $GLOBALS['AD'] = ['docker_down' => !empty($o['down'])];
   $all = [];
   foreach ($mounts as $n => $m) $all[] = ['Name' => "/$n", 'State' => ['Status' => $m[0]], 'Mounts' => array_map(function ($s) { return ['Type' => 'bind', 'Source' => $s]; }, $m[1]), 'HostConfig' => ['Binds' => []]];
@@ -305,4 +305,72 @@ t('widget: the Dashboard tile never shows the Unraid OS version and uses the plu
   lacks($page, 'class="w25"', 'no unstyled label columns (labels ran into their values on Unraid 7)'); has($page, "P+'?tab='+tab"); has($page, '#dau-tile .dau-card'); has($page, "P+'?tab=activity'");
   has(file_get_contents(__DIR__ . '/../src/assets/app.js'), "q.get('tab')");
   $w = substr($api, strpos($api, "case 'widget'"), 1400); lacks($w, 'os_installed'); lacks($w, 'dau_os_version'); has($w, 'os_update');
+});
+
+t('appdata: folder sizes are remembered, and measured again when a folder changes', function () {
+  $root = adenv([]);
+  $du = function () { return count(array_filter($GLOBALS['CALLS'], function ($c) { return basename($c[0]) === 'du'; })); };
+  $GLOBALS['CALLS'] = []; $a = dau_appdata_scan(); $first = $du(); ok($first >= 5, 'the first scan measures every folder');
+  $GLOBALS['CALLS'] = []; $b = dau_appdata_scan(); eq($du(), 0, 'the second scan measures nothing'); eq(array_column($b['orphans'], 'size'), array_column($a['orphans'], 'size'));
+  file_put_contents("$root/old-app/more.bin", str_repeat('y', 8192)); touch("$root/old-app", time() + 5);
+  $GLOBALS['CALLS'] = []; $c = dau_appdata_scan(); eq($du(), 1, 'only the folder that changed');
+  $by = []; foreach ($c['orphans'] as $o) $by[$o['name']] = $o['size']; $pb = []; foreach ($a['orphans'] as $o) $pb[$o['name']] = $o['size'];
+  eq($by['old-app'], $pb['old-app'] + 8192);
+  $cache = json_decode(file_get_contents(DAU_SIZES), true); foreach ($cache as $k => $v) $cache[$k]['at'] = time() - 7 * 3600; file_put_contents(DAU_SIZES, json_encode($cache));
+  $GLOBALS['CALLS'] = []; dau_appdata_scan(null, 0); eq($du(), 0, 'no time left: the old sizes are shown');
+  $GLOBALS['CALLS'] = []; dau_appdata_scan(null, 60); ok($du() >= 5, 'sizes older than 6 hours are measured again when there is time');
+});
+
+t('appdata: a folder a User Script, cron or Compose project names is in use; one named after a container is Check first', function () {
+  $root = adenv(['plex' => ['running', ['/mnt/dau-test/appdata/plex']]]);
+  foreach (['plex-backups', 'plex-src.v1.2', 'oldbuild-src', 'pl-x', 'zzz-empty/inner'] as $d) { @mkdir("$root/$d", 0755, true); file_put_contents("$root/$d/f", 'x'); touch("$root/$d", dau_now() - 90 * 86400); }
+  @mkdir(DAU_PLUGBOOT . '/user.scripts/scripts/deployer', 0755, true);
+  file_put_contents(DAU_PLUGBOOT . '/user.scripts/scripts/deployer/script', "#!/bin/bash\nbash /mnt/user/appdata/old-app/update.sh\n");
+  file_put_contents(DAU_PLUGBOOT . '/user.scripts/scripts/deployer/name', "App deployer\n");
+  @mkdir(DAU_PLUGBOOT . '/compose.manager/projects/stack', 0755, true);
+  file_put_contents(DAU_PLUGBOOT . '/compose.manager/projects/stack/docker-compose.yml', "services:\n  db:\n    volumes:\n      - /mnt/user/appdata/nested:/data\n");
+  $s = dau_appdata_scan(); $by = []; foreach ($s['orphans'] as $o) $by[$o['name']] = $o;
+  ok(!isset($by['old-app']), 'a User Script uses it'); ok(!isset($by['nested']), 'a Compose project maps it');
+  $busy = []; foreach ($s['in_use_rows'] as $r) $busy[$r['name']] = $r['by'];
+  eq($busy['old-app'], ['the User Script App deployer']); eq($busy['nested'], ['the Compose project stack']);
+  eq($by['plex-backups']['status'], 'review', 'named after the container plex'); eq($by['plex-backups']['owner_guess'], 'plex'); has($by['plex-backups']['reason'], 'container plex');
+  eq($by['plex-src.v1.2']['owner_guess'], 'plex', 'a lone version copy of a gone folder, named after a container');
+  eq($by['oldbuild-src']['status'], 'eligible', 'no container has that name'); eq($by['pl-x']['owner_guess'], '', 'a short prefix is not a name');
+  eq(dau_folder_owner_guess('plexamp-cache', ['plex']), '', 'the name must end at a separator'); eq(dau_folder_owner_guess('my-app-src', ['my', 'my-app']), 'my-app', 'the longest name wins');
+  eq(dau_folder_used_by(['x' => 'cd /mnt/user/appdata/old-app2'], 'old-app'), [], 'old-app2 is another folder');
+  dau_test_rm(DAU_PLUGBOOT . '/user.scripts'); dau_test_rm(DAU_PLUGBOOT . '/compose.manager');
+});
+
+t('cleanup: the daily tidy-up removes build leftovers only, and keeps the newest copy of each app', function () {
+  $root = adenv([]);
+  $id = function ($c) { return 'sha256:' . str_repeat($c, 64); }; $GLOBALS['IRM'] = []; $GLOBALS['VRM'] = []; $GLOBALS['PRUNE'] = [];
+  $old = gmdate('Y-m-d\TH:i:s\Z', time() - 2 * 86400); $older = gmdate('Y-m-d\TH:i:s\Z', time() - 3 * 86400); $fresh = gmdate('Y-m-d\TH:i:s\Z', time() - 600);
+  mock_exec(function ($a) use ($id, $old, $older, $fresh) {
+    $j = implode(' ', $a);
+    if ($a[1] === 'ps') return ['out' => ''];
+    if (strpos($j, 'image ls') !== false) return ['out' => $id('a') . "|<none>|<none>|x\n" . $id('b') . "|<none>|<none>|x\n" . $id('c') . "|mine/app|v2|x\n" . $id('d') . "|mine/app|v1|x\n" . $id('e') . "|lscr.io/x/tool|1|x\n" . $id('f') . "|lscr.io/x/tool|0|x\n"];
+    if (strpos($j, 'image inspect') !== false) return ['out' => $id('a') . " 100 $old 0\n" . $id('b') . " 100 $fresh 0\n" . $id('c') . " 300 $old 0\n" . $id('d') . " 300 $older 0\n" . $id('e') . " 500 $old 1\n" . $id('f') . " 500 $older 1\n"];
+    if (strpos($j, ' volume ls') !== false) return ['out' => "emptyvol\nfullvol\n"];
+    if (strpos($j, ' volume inspect') !== false) return ['out' => json_encode([['Name' => 'emptyvol', 'Mountpoint' => '/var/lib/docker/volumes/emptyvol/_data'], ['Name' => 'fullvol', 'Mountpoint' => '/var/lib/docker/volumes/fullvol/_data']])];
+    if (strpos($j, ' volume rm') !== false) { $GLOBALS['VRM'][] = end($a); return null; }
+    if (strpos($j, 'image rm') !== false) { $GLOBALS['IRM'][] = end($a); return null; }
+    if (strpos($j, 'builder prune') !== false) { $GLOBALS['PRUNE'][] = $a; return ['out' => "Total:\t1.5GB\n"]; }
+    return ['out' => ''];
+  });
+  @mkdir('/var/lib/docker/volumes/emptyvol/_data', 0755, true); @mkdir('/var/lib/docker/volumes/fullvol/_data', 0755, true); file_put_contents('/var/lib/docker/volumes/fullvol/_data/db', 'x');
+  $r = dau_cleanup_tidy();
+  $irm = $GLOBALS['IRM']; sort($irm); eq($irm, [$id('a'), $id('d')], 'the old nameless image and the older copy; not the fresh one, not the newest copy, not an older downloaded image');
+  eq($GLOBALS['VRM'], ['emptyvol'], 'only the empty volume'); eq($GLOBALS['PRUNE'], [['docker', 'builder', 'prune', '-f', '--filter', 'until=168h']], 'only cache not used for a week');
+  ok(in_array('Docker build cache not used for a week', $r['done'])); eq($r['failed'], []); ok(is_dir("$root/old-app"), 'folders are never touched');
+  dau_test_rm('/var/lib/docker/volumes/emptyvol'); dau_test_rm('/var/lib/docker/volumes/fullvol');
+});
+
+t('settings: the tidy-up is on by default; a server set up before the first-run questions is not asked them', function () {
+  $d = dau_defaults(); ok($d['appdata']['auto_tidy']); eq($d['ui']['setup_done'], false);
+  ok(dau_cleanup_due($d, dau_state_load(), dau_now()), 'the daily cleanup job runs for the tidy-up');
+  $d['appdata']['auto_tidy'] = false; ok(!dau_cleanup_due($d, dau_state_load(), dau_now()));
+  @unlink(DAU_CFG); eq(dau_load_config()['ui']['setup_done'], false, 'a new install is asked');
+  file_put_contents(DAU_CFG, json_encode(['version' => DAU_CFG_VERSION, 'ui' => ['theme' => 'dark']])); eq(dau_load_config()['ui']['setup_done'], true, 'an existing install is not');
+  $c = dau_load_config(); $c['ui']['setup_done'] = false; dau_save_config($c); eq(dau_load_config()['ui']['setup_done'], false, 'a saved answer is kept');
+  $c = dau_sanitize_config(['appdata' => ['auto_tidy' => false]], dau_defaults()); eq($c['appdata']['auto_tidy'], false);
 });

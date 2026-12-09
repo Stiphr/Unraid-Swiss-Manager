@@ -328,7 +328,7 @@ function dau_job_finish(array &$J) {
 /* ---------------- cleanup report (looks only; deletes nothing except quarantine that outlived its time, if you set one) ---------------- */
 
 function dau_cleanup_due(array $cfg, array $st, $now) {
-  if (empty($cfg['appdata']['report']) && empty($cfg['appdata']['auto_clean']) && (int)($cfg['appdata']['purge_days'] ?? 0) < 1) return false;
+  if (empty($cfg['appdata']['report']) && empty($cfg['appdata']['auto_clean']) && empty($cfg['appdata']['auto_tidy']) && (int)($cfg['appdata']['purge_days'] ?? 0) < 1) return false;
   return $now - (int)($st['cleanup']['at'] ?? 0) >= 86400;
 }
 
@@ -360,11 +360,35 @@ function dau_cleanup_auto(array $cfg) {
   return $res;
 }
 
+/**
+ * Tidy-up after app builds, every day: nameless images and older copies of images built here (never a downloaded image) that no container uses
+ * (at least an hour old, so a build that is still running keeps its image; the newest copy of each app is kept for a rollback),
+ * empty volumes, and build cache not used for a week. Never folders, never an image that can only be told apart by a person.
+ */
+function dau_cleanup_tidy() {
+  $d = dau_cleanup_scan();
+  if (empty($d['ok'])) return ['done' => [], 'failed' => [], 'size' => 0];
+  $cut = time() - 3600; $imgs = []; $vols = [];
+  foreach ($d['images'] as $i) if ($i['status'] === 'eligible' && (!empty($i['dangling']) || (!empty($i['older']) && !empty($i['local']))) && (int)($i['ts'] ?? 0) > 0 && (int)$i['ts'] < $cut) $imgs[] = $i['id'];
+  foreach ($d['volumes'] ?? [] as $v) if ($v['status'] === 'eligible' && !empty($v['empty'])) $vols[] = $v['name'];
+  $r = dau_cleanup_run($imgs, [], $vols, false, 'old');
+  return ['done' => array_map('ucfirst', $r['removed'] ?? []), 'failed' => $r['failed'] ?? [], 'size' => (int)($r['size_removed'] ?? 0)];
+}
+
 function dau_job_cleanup(array &$J) {
   $cfg = $J['cfg']; $prev = $J['st']['cleanup']; $now = dau_now();
   try {
     dau_quarantine_expire($cfg);
-    $sum = dau_cleanup_summary();
+    if (!empty($cfg['appdata']['auto_tidy'])) {
+      $t = dau_cleanup_tidy();
+      if ($t['done'] || $t['failed']) {
+        dau_history_add(['type' => 'cleanup', 'name' => 'Automatic tidy-up after builds', 'action' => 'cleanup', 'result' => $t['failed'] ? 'failed' : 'cleaned', 'started' => $now, 'finished' => dau_now(), 'trigger' => 'scheduled',
+          'message' => implode(', ', array_slice($t['done'], 0, 8)) . (count($t['done']) > 8 ? ' and ' . (count($t['done']) - 8) . ' more' : '') . ($t['size'] ? ' (about ' . dau_bytes_text($t['size']) . ')' : ''),
+          'error' => $t['failed'] ? $t['failed'][0]['what'] . ': ' . $t['failed'][0]['why'] : ''], $cfg['history']['max_entries']);
+        dau_log($t['failed'] ? 'warn' : 'info', 'cleanup', '-', 'tidy', $t['failed'] ? 'fail' : 'ok', count($t['done']) . ' removed, ' . count($t['failed']) . ' failed');
+      }
+    }
+    $sum = dau_cleanup_summary(dau_appdata_scan($cfg, 600));
     $sum['reported'] = $prev['reported'] ?? ''; $sum['reported_at'] = (int)($prev['reported_at'] ?? 0); $sum['auto_at'] = (int)($prev['auto_at'] ?? 0);
     /* Smart cleanup (safe) on schedule: once a week, only items marked Safe, folders to quarantine. Then the numbers are read again. */
     if (!empty($cfg['appdata']['auto_clean']) && $now - $sum['auto_at'] >= 7 * 86400) {
