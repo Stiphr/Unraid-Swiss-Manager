@@ -2,7 +2,7 @@
 <!DOCTYPE PLUGIN [
 <!ENTITY name    "unraid-swiss-manager">
 <!ENTITY author  "Stiphr">
-<!ENTITY version "2026.12.09b1">
+<!ENTITY version "2026.12.09b2">
 <!ENTITY emhttp  "/usr/local/emhttp/plugins/&name;">
 <!ENTITY flash   "/boot/config/plugins/&name;">
 <!ENTITY pluginURL "https://raw.githubusercontent.com/Stiphr/Unraid-Swiss-Manager/refs/heads/beta/unraid-swiss-manager.plg">
@@ -10,6 +10,8 @@
 <PLUGIN name="&name;" author="&author;" version="&version;" pluginURL="&pluginURL;" launch="Settings/UnraidSwissManager" min="6.9.0" icon="unraid-swiss-manager.png">
 
 <CHANGES>
+###2026.12.09a
+- Fix: a big folder that changed (a backups folder an app writes to, for example) was measured again in full when the Cleanup tab opened, which took 70 seconds on the test server. It now keeps its last size and is measured again only while the scan has time (about 4 seconds); du is stopped when the time is up. The daily scheduled run measures every folder in full.
 ###2026.12.09
 - New: Tidy-up after app builds, on by default. Once a day the scheduled run removes nameless images and older copies of images built on this server that no container uses (the newest copy of each app stays for a rollback; anything less than an hour old stays), empty volumes, and Docker build cache not used for a week. Downloaded images and folders are never touched.
 - Faster Cleanup scan: folder sizes are remembered and measured again only when a folder changed. On the test server a scan went from 45 seconds to under half a second.
@@ -416,7 +418,7 @@ $dau_v = '?v=' . (int)@filemtime('/usr/local/emhttp/plugins/unraid-swiss-manager
 if (!defined('DAU_LIB_LOADED')) {
 define('DAU_LIB_LOADED', 1);
 
-define('DAU_VERSION',   '2026.12.09b1');   // the one version shown everywhere (date based, e.g. 2026.10.30a; Unraid compares it as a string)
+define('DAU_VERSION',   '2026.12.09b2');   // the one version shown everywhere (date based, e.g. 2026.10.30a; Unraid compares it as a string)
 define('DAU_NAME',      'Unraid Swiss Manager');
 define('DAU_ROOT',      '/usr/local/emhttp/plugins/unraid-swiss-manager');
 define('DAU_DIR',       '/boot/config/plugins/unraid-swiss-manager');
@@ -736,7 +738,7 @@ foreach (['config', 'schedule', 'state', 'discord', 'backup', 'backups', 'restor
 }
 unset($__m, $__f);
 ]]></INLINE>
-<SHA256>bc9148951999e939e00157829b398f025e21bc314ba83879c2868a4ee65addda</SHA256>
+<SHA256>8a4dd2cc89ffe3c55a80feaced0b42ae219f3e66d93c4fad95670255f60b46aa</SHA256>
 </FILE>
 
 <FILE Name="&emhttp;/include/config.php" Mode="0644">
@@ -4217,24 +4219,40 @@ function dau_dir_size($p) {
   return preg_match('/^(\d+)\s/', $r['out'], $m) ? (int)$m[1] : 0;
 }
 
+/** du with a time limit: the size, or null when du did not finish in time (it is stopped then). */
+function dau_dir_size_within($p, $secs) {
+  $r = dau_run([dau_bin('du'), '-sb', '--', $p], max(1, (int)ceil($secs)));
+  if (!empty($r['timeout'])) return null;
+  return preg_match('/^(\d+)\s/', $r['out'], $m) ? (int)$m[1] : null;
+}
+
 /**
- * Sizes of several folders, remembered between scans: du over a big folder can take a minute. A folder is measured again
- * when it changed (its own time or inode), or when its size is older than 6 hours and this scan still has time for it
- * (oldest first, at most $budget seconds). The list is kept in RAM, so a reboot measures everything once.
+ * Sizes of several folders, remembered between scans: du over a big folder can take a minute. A folder never measured is
+ * measured now. A folder that changed (its own time or inode) or whose size is older than 6 hours keeps its last size and is
+ * measured again only while this scan has time left (changed ones first, then the oldest; at most $budget seconds, and du is
+ * stopped when the time is up, so one big folder cannot hold the page). The daily scheduled run has time for all of them.
+ * The list is kept in RAM, so a reboot measures everything once.
  */
-function dau_sizes_measure(array $paths, $budget = 8) {
+function dau_sizes_measure(array $paths, $budget = 4) {
   $cache = dau_read_json(DAU_SIZES, []); if (!is_array($cache)) $cache = [];
-  $now = time(); $out = []; $stale = []; $keep = [];
+  $now = time(); $out = []; $redo = []; $keep = [];
   $fp = function ($p) { $st = @stat($p); return $st ? $st['mtime'] . ':' . $st['ino'] : ''; };
   foreach ($paths as $p) {
     $c = $cache[$p] ?? null; $f = $fp($p);
-    if (is_array($c) && ($c['f'] ?? '') === $f && $f !== '') { $out[$p] = (int)$c['s']; $keep[$p] = $c; if ($now - (int)($c['at'] ?? 0) > 6 * 3600) $stale[$p] = (int)($c['at'] ?? 0); continue; }
+    if (is_array($c) && isset($c['s'])) {
+      $out[$p] = (int)$c['s']; $keep[$p] = $c;
+      if (($c['f'] ?? '') !== $f || $f === '') $redo[$p] = -1;                       // changed: first in line
+      elseif ($now - (int)($c['at'] ?? 0) > 6 * 3600) $redo[$p] = (int)($c['at'] ?? 0);
+      continue;
+    }
     $out[$p] = dau_dir_size($p); $keep[$p] = ['f' => $f, 's' => $out[$p], 'at' => $now];
   }
-  asort($stale); $t0 = microtime(true);
-  foreach (array_keys($stale) as $p) {
-    if (microtime(true) - $t0 >= $budget) break;
-    $out[$p] = dau_dir_size($p); $keep[$p] = ['f' => $fp($p), 's' => $out[$p], 'at' => time()];
+  asort($redo); $t0 = microtime(true);
+  foreach (array_keys($redo) as $p) {
+    $left = $budget - (microtime(true) - $t0); if ($left <= 0) break;
+    $f = $fp($p); $s = dau_dir_size_within($p, $left);
+    if ($s === null) break;                                                          // out of time: the old size stays, it is tried again next time
+    $out[$p] = $s; $keep[$p] = ['f' => $f, 's' => $s, 'at' => time()];
   }
   if ($keep !== $cache) dau_write_json(DAU_SIZES, $keep);
   return $out;
@@ -4335,7 +4353,7 @@ function dau_dir_empty($p) {
  * Orphaned appdata folders. A folder is an orphan when no container (any state) maps it or something inside it.
  * Mounts that cover the whole appdata share (e.g. /mnt/user) are shown but never count as ownership.
  */
-function dau_appdata_scan(?array $cfg = null, $budget = 8) {
+function dau_appdata_scan(?array $cfg = null, $budget = 4) {
   $cfg = $cfg ?: dau_load_config();
   $roots = dau_appdata_roots($cfg);
   if (!$roots) return ['ok' => false, 'error' => 'No appdata folder is set up, or it does not exist. Add it under Settings > Cleanup.'];
@@ -4624,7 +4642,7 @@ function dau_cleanup_summary($a = null, $d = null) {
   return $sum;
 }
 ]]></INLINE>
-<SHA256>ff5022c6e39682c24b38d3cdd25ebf41fa8f59be5f11c69e2d1a400a4ac10d98</SHA256>
+<SHA256>37cb5bcf157b7b3d087d709e16105cc7e5e1299da458d5ce279adf5445ca750d</SHA256>
 </FILE>
 
 <FILE Name="&emhttp;/include/remove.php" Mode="0644">
