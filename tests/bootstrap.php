@@ -41,7 +41,7 @@ function reset_env() {
   foreach (['/boot/config/plugins/unraid-swiss-manager', '/boot/config/plugins/dockerMan/templates-user', '/var/log/plugins', '/tmp/plugins', '/var/run', '/var/lib/docker', '/var/local/emhttp', '/etc'] as $d) @mkdir($d, 0755, true);
   file_put_contents('/etc/unraid-version', "version=\"7.3.4\"\n");
   file_put_contents('/var/local/emhttp/var.ini', "NAME=\"Tower\"\n");
-  unset($GLOBALS['DAU_EXEC_MOCK'], $GLOBALS['DAU_HTTP_MOCK'], $GLOBALS['DAU_SPAWN_MOCK']);
+  unset($GLOBALS['DAU_EXEC_MOCK'], $GLOBALS['DAU_HTTP_MOCK'], $GLOBALS['DAU_SPAWN_MOCK'], $GLOBALS['DAU_FREE_MOCK']);
   $GLOBALS['DAU_NOW'] = 1793000000;           // fixed clock (2026-10-26 07:33:20 UTC); sleeping advances it
   $GLOBALS['DAU_SLEPT'] = 0;
   $GLOBALS['CALLS'] = [];

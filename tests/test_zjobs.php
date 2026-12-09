@@ -118,6 +118,47 @@ t('jobs: lock prevents concurrent jobs; stop flag halts remaining work', functio
   ok(!is_file(DAU_STOPFLAG), 'flag cleared afterwards');
 });
 
+t('jobs: Update all downloads the next images ahead and does not pause between containers', function () {
+  job_env(); job_cfg(function (&$c) { $c['global']['delay'] = 10; $c['containers']['app'] = ['policy' => 'auto']; $c['containers']['db'] = ['policy' => 'auto']; });
+  file_put_contents(DAU_UPDSTATUS, json_encode(['x/app:latest' => ['local' => 'a', 'remote' => 'b', 'status' => 'true'], 'x/db:latest' => ['local' => 'c', 'remote' => 'd', 'status' => 'true']]));
+  $GLOBALS['DAU_FREE_MOCK'] = 500e9; $GLOBALS['DAU_SLEPT'] = 0;
+  dau_job_main('docker', ['names' => ['app', 'db']]);
+  eq(count(calls_matching('update_container')), 2);
+  $bg = array_values(array_filter($GLOBALS['CALLS'], function ($a) { return $a[0] === 'bg'; }));
+  eq(count($bg), 1, 'one image downloaded ahead'); eq(array_slice($bg[0], 2), ['pull', '-q', 'x/db:latest']);
+  $first = null; foreach ($GLOBALS['CALLS'] as $k => $a) { if ($a[0] === 'bg') { $bgAt = $k; } if ($first === null && strpos(implode(' ', $a), 'update_container') !== false) $first = $k; }
+  ok($bgAt < $first, 'it starts before the first container is recreated');
+  eq($GLOBALS['DAU_SLEPT'], 0, 'no pause when you clicked Update');
+  eq(dau_history_load()[0]['result'], 'updated'); eq(dau_history_load()[1]['result'], 'updated');
+});
+
+t('jobs: scheduled runs keep the pause; nothing is downloaded ahead when Docker is low on space', function () {
+  job_env(); job_cfg(function (&$c) { $c['global']['enabled'] = true; $c['global']['delay'] = 10; $c['global']['update_delay_hours'] = 0; $c['global']['min_free_gb'] = 5;
+    $c['containers']['app'] = ['policy' => 'auto']; $c['containers']['db'] = ['policy' => 'auto']; });
+  file_put_contents(DAU_UPDSTATUS, json_encode(['x/app:latest' => ['local' => 'a', 'remote' => 'b', 'status' => 'true'], 'x/db:latest' => ['local' => 'c', 'remote' => 'd', 'status' => 'true']]));
+  $st = dau_state_load(); dau_slots_register($st, ['d:global'], 1793000000 - 86400 * 2); dau_state_save($st);
+  $GLOBALS['DAU_FREE_MOCK'] = 2e9; $GLOBALS['DAU_SLEPT'] = 0;
+  dau_job_main('tick');
+  eq(count(calls_matching('update_container')), 2, 'both still update (with a low-space warning)');
+  eq(count(array_filter($GLOBALS['CALLS'], function ($a) { return $a[0] === 'bg'; })), 0, 'no download ahead below the warning level');
+  ok($GLOBALS['DAU_SLEPT'] >= 10, 'scheduled runs pause between containers');
+});
+
+t('jobs: plugins do not pause between each other when you clicked Update', function () {
+  plg_env('2'); file_put_contents(DAU_PLUGBOOT . '/bar.plg', plg_xml('1')); @symlink(DAU_PLUGBOOT . '/bar.plg', DAU_PLUGLINKS . '/bar.plg');
+  job_cfg(function (&$c) { $c['plugins']['delay'] = 30; });
+  $GLOBALS['DAU_SLEPT'] = 0;
+  dau_job_main('plugins', ['names' => ['foo.plg', 'bar.plg']]);
+  eq(count(dau_history_load()), 2, 'both plugins were handled (the mock gives bar a changed name, so it is held back)'); eq($GLOBALS['DAU_SLEPT'], 0);
+  @unlink(DAU_PLUGLINKS . '/bar.plg'); @unlink(DAU_PLUGBOOT . '/bar.plg');
+});
+
+t('lib: dau_run_bg starts a command without waiting for it', function () {
+  unset($GLOBALS['DAU_EXEC_MOCK']); $f = dirname(DAU_PROGRESS) . '/bg-test'; @unlink($f);
+  $t = microtime(true); dau_run_bg(['sh', '-c', 'sleep 1; touch ' . $f]); ok(microtime(true) - $t < 0.5, 'returns at once');
+  for ($k = 0; $k < 40 && !is_file($f); $k++) usleep(100000); ok(is_file($f), 'and the command ran'); @unlink($f);
+});
+
 t('jobs: interrupted job is recorded after a crash', function () {
   job_env(); job_set_update(); $st = dau_state_load(); $st['current'] = ['type' => 'docker', 'name' => 'app', 'started' => 1]; dau_state_save($st);
   dau_job_main('check'); $h = dau_history_load(); eq($h[0]['result'], 'interrupted'); eq(dau_state_load()['current'], null);

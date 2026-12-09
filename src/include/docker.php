@@ -294,6 +294,7 @@ function dau_docker_verify($name, $expectedImageId, $expectRunning, $timeout) {
 /* ---------- the update ---------- */
 
 function dau_docker_free_bytes() {
+  if (isset($GLOBALS['DAU_FREE_MOCK'])) return $GLOBALS['DAU_FREE_MOCK'];      // tests
   $p = is_dir('/var/lib/docker') ? '/var/lib/docker' : '/';
   $f = @disk_free_space($p);
   return $f === false ? null : (float)$f;
@@ -403,6 +404,24 @@ function dau_docker_update(array $cfg, $name, array $c) {
   /* Unraid's routine gave up before the new container was running: a container that was running must not stay down because of that */
   if ($wasRunning && ($v['result'] === 'image_mismatch' || $v['result'] === 'not_started' || ($v['result'] === 'failed_to_start' && ($a['timeout'] || $a['code'] !== 0))) && dau_docker_restore($name) === 'started') $out['next'] = 'It was started again. ' . $out['next'];
   return $done();
+}
+
+/**
+ * Download ahead: while one container is recreated and checked, the images of the next DAU_PULL_AHEAD containers are
+ * already downloading in the background. Only downloads; no container is touched. Docker shares a download that is
+ * already running, so the update's own pull then waits for it or finds the image ready. Nothing is started when Docker
+ * is low on space (the warning level in Settings), so this never fills the disk ahead of the per-update check.
+ */
+const DAU_PULL_AHEAD = 2;
+function dau_docker_pull_ahead(array $cfg, array $todo, $pos, array &$started) {
+  $g = $cfg['global'];
+  for ($k = $pos + 1; $k <= $pos + DAU_PULL_AHEAD && $k < count($todo); $k++) {
+    $img = (string)($todo[$k][0]['image'] ?? '');
+    if ($img === '' || isset($started[$img]) || !dau_valid_image_ref($img)) continue;
+    if (!empty($g['disk_check'])) { $free = dau_docker_free_bytes(); if ($free !== null && $free < max(DAU_MIN_FREE_BYTES, (float)$g['min_free_gb'] * 1073741824)) return; }
+    $started[$img] = true;
+    dau_run_bg([dau_bin('docker'), 'pull', '-q', $img]);
+  }
 }
 
 /** The steps of one container update, for the progress display. */
