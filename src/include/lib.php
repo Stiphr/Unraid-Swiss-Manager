@@ -281,6 +281,13 @@ function dau_run_info() {
 
 function dau_stop_requested() { clearstatcache(true, DAU_STOPFLAG); return is_file(DAU_STOPFLAG); }
 
+/** Start a command in the background without waiting for it; its output is discarded. */
+function dau_run_bg(array $argv) {
+  if (isset($GLOBALS['DAU_EXEC_MOCK'])) { call_user_func($GLOBALS['DAU_EXEC_MOCK'], array_merge(['bg'], $argv), null); return true; }
+  exec('nohup ' . implode(' ', array_map('escapeshellarg', $argv)) . ' > /dev/null 2>&1 &');
+  return true;
+}
+
 /** Start run.php in the background (used by the web UI). Returns false if a job is already running. */
 function dau_spawn(array $args) {
   if (dau_run_info()['running']) return false;
