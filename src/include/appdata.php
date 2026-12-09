@@ -66,24 +66,40 @@ function dau_dir_size($p) {
   return preg_match('/^(\d+)\s/', $r['out'], $m) ? (int)$m[1] : 0;
 }
 
+/** du with a time limit: the size, or null when du did not finish in time (it is stopped then). */
+function dau_dir_size_within($p, $secs) {
+  $r = dau_run([dau_bin('du'), '-sb', '--', $p], max(1, (int)ceil($secs)));
+  if (!empty($r['timeout'])) return null;
+  return preg_match('/^(\d+)\s/', $r['out'], $m) ? (int)$m[1] : null;
+}
+
 /**
- * Sizes of several folders, remembered between scans: du over a big folder can take a minute. A folder is measured again
- * when it changed (its own time or inode), or when its size is older than 6 hours and this scan still has time for it
- * (oldest first, at most $budget seconds). The list is kept in RAM, so a reboot measures everything once.
+ * Sizes of several folders, remembered between scans: du over a big folder can take a minute. A folder never measured is
+ * measured now. A folder that changed (its own time or inode) or whose size is older than 6 hours keeps its last size and is
+ * measured again only while this scan has time left (changed ones first, then the oldest; at most $budget seconds, and du is
+ * stopped when the time is up, so one big folder cannot hold the page). The daily scheduled run has time for all of them.
+ * The list is kept in RAM, so a reboot measures everything once.
  */
-function dau_sizes_measure(array $paths, $budget = 8) {
+function dau_sizes_measure(array $paths, $budget = 4) {
   $cache = dau_read_json(DAU_SIZES, []); if (!is_array($cache)) $cache = [];
-  $now = time(); $out = []; $stale = []; $keep = [];
+  $now = time(); $out = []; $redo = []; $keep = [];
   $fp = function ($p) { $st = @stat($p); return $st ? $st['mtime'] . ':' . $st['ino'] : ''; };
   foreach ($paths as $p) {
     $c = $cache[$p] ?? null; $f = $fp($p);
-    if (is_array($c) && ($c['f'] ?? '') === $f && $f !== '') { $out[$p] = (int)$c['s']; $keep[$p] = $c; if ($now - (int)($c['at'] ?? 0) > 6 * 3600) $stale[$p] = (int)($c['at'] ?? 0); continue; }
+    if (is_array($c) && isset($c['s'])) {
+      $out[$p] = (int)$c['s']; $keep[$p] = $c;
+      if (($c['f'] ?? '') !== $f || $f === '') $redo[$p] = -1;                       // changed: first in line
+      elseif ($now - (int)($c['at'] ?? 0) > 6 * 3600) $redo[$p] = (int)($c['at'] ?? 0);
+      continue;
+    }
     $out[$p] = dau_dir_size($p); $keep[$p] = ['f' => $f, 's' => $out[$p], 'at' => $now];
   }
-  asort($stale); $t0 = microtime(true);
-  foreach (array_keys($stale) as $p) {
-    if (microtime(true) - $t0 >= $budget) break;
-    $out[$p] = dau_dir_size($p); $keep[$p] = ['f' => $fp($p), 's' => $out[$p], 'at' => time()];
+  asort($redo); $t0 = microtime(true);
+  foreach (array_keys($redo) as $p) {
+    $left = $budget - (microtime(true) - $t0); if ($left <= 0) break;
+    $f = $fp($p); $s = dau_dir_size_within($p, $left);
+    if ($s === null) break;                                                          // out of time: the old size stays, it is tried again next time
+    $out[$p] = $s; $keep[$p] = ['f' => $f, 's' => $s, 'at' => time()];
   }
   if ($keep !== $cache) dau_write_json(DAU_SIZES, $keep);
   return $out;
@@ -184,7 +200,7 @@ function dau_dir_empty($p) {
  * Orphaned appdata folders. A folder is an orphan when no container (any state) maps it or something inside it.
  * Mounts that cover the whole appdata share (e.g. /mnt/user) are shown but never count as ownership.
  */
-function dau_appdata_scan(?array $cfg = null, $budget = 8) {
+function dau_appdata_scan(?array $cfg = null, $budget = 4) {
   $cfg = $cfg ?: dau_load_config();
   $roots = dau_appdata_roots($cfg);
   if (!$roots) return ['ok' => false, 'error' => 'No appdata folder is set up, or it does not exist. Add it under Settings > Cleanup.'];

@@ -1,3 +1,5 @@
+###2026.12.09a
+- Fix: a big folder that changed (a backups folder an app writes to, for example) was measured again in full when the Cleanup tab opened, which took 70 seconds on the test server. It now keeps its last size and is measured again only while the scan has time (about 4 seconds); du is stopped when the time is up. The daily scheduled run measures every folder in full.
 ###2026.12.09
 - New: Tidy-up after app builds, on by default. Once a day the scheduled run removes nameless images and older copies of images built on this server that no container uses (the newest copy of each app stays for a rollback; anything less than an hour old stays), empty volumes, and Docker build cache not used for a week. Downloaded images and folders are never touched.
 - Faster Cleanup scan: folder sizes are remembered and measured again only when a folder changed. On the test server a scan went from 45 seconds to under half a second.

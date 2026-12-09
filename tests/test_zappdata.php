@@ -313,12 +313,22 @@ t('appdata: folder sizes are remembered, and measured again when a folder change
   $GLOBALS['CALLS'] = []; $a = dau_appdata_scan(); $first = $du(); ok($first >= 5, 'the first scan measures every folder');
   $GLOBALS['CALLS'] = []; $b = dau_appdata_scan(); eq($du(), 0, 'the second scan measures nothing'); eq(array_column($b['orphans'], 'size'), array_column($a['orphans'], 'size'));
   file_put_contents("$root/old-app/more.bin", str_repeat('y', 8192)); touch("$root/old-app", time() + 5);
-  $GLOBALS['CALLS'] = []; $c = dau_appdata_scan(); eq($du(), 1, 'only the folder that changed');
+  $GLOBALS['CALLS'] = []; $z = dau_appdata_scan(null, 0); eq($du(), 0, 'no time left: a changed folder keeps its last size for now');
+  $zb = []; foreach ($z['orphans'] as $o) $zb[$o['name']] = $o['size']; $pa = []; foreach ($a['orphans'] as $o) $pa[$o['name']] = $o['size']; eq($zb['old-app'], $pa['old-app']);
+  $GLOBALS['CALLS'] = []; $c = dau_appdata_scan(); eq($du(), 1, 'with time: only the folder that changed');
   $by = []; foreach ($c['orphans'] as $o) $by[$o['name']] = $o['size']; $pb = []; foreach ($a['orphans'] as $o) $pb[$o['name']] = $o['size'];
   eq($by['old-app'], $pb['old-app'] + 8192);
   $cache = json_decode(file_get_contents(DAU_SIZES), true); foreach ($cache as $k => $v) $cache[$k]['at'] = time() - 7 * 3600; file_put_contents(DAU_SIZES, json_encode($cache));
   $GLOBALS['CALLS'] = []; dau_appdata_scan(null, 0); eq($du(), 0, 'no time left: the old sizes are shown');
   $GLOBALS['CALLS'] = []; dau_appdata_scan(null, 60); ok($du() >= 5, 'sizes older than 6 hours are measured again when there is time');
+  /* a du that runs out of time is stopped, and the folder keeps its last size */
+  $cache = json_decode(file_get_contents(DAU_SIZES), true); $cache["$root/plex"]['f'] = 'old'; file_put_contents(DAU_SIZES, json_encode($cache));
+  $prev = $GLOBALS['DAU_EXEC_MOCK'];
+  mock_exec(function ($a, $in) use ($prev) { if (basename($a[0]) === 'du') return ['code' => -1, 'out' => '', 'err' => '', 'timeout' => true]; return $prev($a, $in); });
+  $d = dau_appdata_scan(null, 60); $db = []; foreach ($d['orphans'] as $o) $db[$o['name']] = $o['size']; eq($db['plex'], $pa['plex'], 'du stopped: the last size stays');
+  eq(json_decode(file_get_contents(DAU_SIZES), true)["$root/plex"]['f'], 'old', 'and it is tried again next time');
+  $GLOBALS['DAU_EXEC_MOCK'] = $prev;
+  eq(dau_dir_size_within("$root/plex", 5), $pa['plex']);
 });
 
 t('appdata: a folder a User Script, cron or Compose project names is in use; one named after a container is Check first', function () {
