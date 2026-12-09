@@ -67,6 +67,69 @@ function dau_dir_size($p) {
 }
 
 /**
+ * Sizes of several folders, remembered between scans: du over a big folder can take a minute. A folder is measured again
+ * when it changed (its own time or inode), or when its size is older than 6 hours and this scan still has time for it
+ * (oldest first, at most $budget seconds). The list is kept in RAM, so a reboot measures everything once.
+ */
+function dau_sizes_measure(array $paths, $budget = 8) {
+  $cache = dau_read_json(DAU_SIZES, []); if (!is_array($cache)) $cache = [];
+  $now = time(); $out = []; $stale = []; $keep = [];
+  $fp = function ($p) { $st = @stat($p); return $st ? $st['mtime'] . ':' . $st['ino'] : ''; };
+  foreach ($paths as $p) {
+    $c = $cache[$p] ?? null; $f = $fp($p);
+    if (is_array($c) && ($c['f'] ?? '') === $f && $f !== '') { $out[$p] = (int)$c['s']; $keep[$p] = $c; if ($now - (int)($c['at'] ?? 0) > 6 * 3600) $stale[$p] = (int)($c['at'] ?? 0); continue; }
+    $out[$p] = dau_dir_size($p); $keep[$p] = ['f' => $f, 's' => $out[$p], 'at' => $now];
+  }
+  asort($stale); $t0 = microtime(true);
+  foreach (array_keys($stale) as $p) {
+    if (microtime(true) - $t0 >= $budget) break;
+    $out[$p] = dau_dir_size($p); $keep[$p] = ['f' => $fp($p), 's' => $out[$p], 'at' => time()];
+  }
+  if ($keep !== $cache) dau_write_json(DAU_SIZES, $keep);
+  return $out;
+}
+
+/**
+ * What outside Docker can use an appdata folder: User Scripts, cron, the go file and Compose projects.
+ * Returns [label => text]; each file is read up to 512 KB. Read once per scan.
+ */
+function dau_folder_users() {
+  $files = [];
+  foreach (glob(DAU_PLUGBOOT . '/user.scripts/scripts/*/script') ?: [] as $f) {
+    $n = trim((string)@file_get_contents(dirname($f) . '/name', false, null, 0, 200)) ?: basename(dirname($f));
+    $files['the User Script ' . $n] = $f;
+  }
+  foreach (glob(DAU_PLUGBOOT . '/compose.manager/projects/*', GLOB_ONLYDIR) ?: [] as $d) {
+    $n = trim((string)@file_get_contents($d . '/name', false, null, 0, 200)) ?: basename($d);
+    $dir = is_file($d . '/indirect') ? trim((string)@file_get_contents($d . '/indirect', false, null, 0, 1024)) : $d;     // a project kept somewhere else
+    foreach (['docker-compose.yml', 'docker-compose.yaml', 'compose.yml', 'compose.yaml', 'docker-compose.override.yml', '.env'] as $b) if ($dir !== '' && is_file($dir . '/' . $b)) $files['the Compose project ' . $n . ($b === 'docker-compose.override.yml' || $b === '.env' ? ' (' . $b . ')' : '')] = $dir . '/' . $b;
+  }
+  foreach (array_merge(glob(DAU_ETC . '/cron.d/*') ?: [], [DAU_CRONTAB_ROOT]) as $f) $files['a cron job (' . basename($f) . ')'] = $f;
+  $files['the go file'] = dirname(DAU_PLUGBOOT) . '/go';
+  $out = [];
+  foreach ($files as $label => $f) if (is_file($f) && !is_link($f)) { $t = (string)@file_get_contents($f, false, null, 0, 512 * 1024); if ($t !== '') $out[$label] = $t; }
+  return $out;
+}
+
+/** Which of those texts name this folder: ".../appdata/<name>" followed by the end of the path or a "/". */
+function dau_folder_used_by(array $users, $name) {
+  $re = '#appdata/' . preg_quote($name, '#') . '(?![A-Za-z0-9._-])#';
+  $by = []; foreach ($users as $label => $t) if (preg_match($re, $t)) $by[] = $label;
+  return $by;
+}
+
+/** The container a folder is probably part of by its name: "app-src" or "app_backups" next to a container called "app". '' if none. */
+function dau_folder_owner_guess($name, array $containers) {
+  $best = '';
+  foreach ($containers as $cn) {
+    $l = strlen($cn);
+    if ($l < 3 || strlen($name) <= $l + 1 || strncasecmp($name, $cn, $l) !== 0 || strpos('-_.', $name[$l]) === false) continue;
+    if ($l > strlen($best)) $best = $cn;
+  }
+  return $best;
+}
+
+/**
  * A copy by its name: a version, backup or date suffix ("app.v1.2", "app.bak-0.9", "app-old", "app_20261001", "app~").
  * Returns [base name, version or ''] or null.
  */
@@ -92,7 +155,7 @@ function dau_folder_copy_of($name, $root) {
  */
 function dau_mark_older_folder_copies(array &$orph) {
   $by = [];
-  foreach ($orph as $k => $o) { if ($o['copy_of'] !== '' || $o['tpl'] || $o['empty']) continue; $p = dau_folder_copy_parts($o['name']); if ($p) $by[$o['root'] . '|' . $p[0]][] = [$k, $p[1]]; }
+  foreach ($orph as $k => $o) { if ($o['copy_of'] !== '' || $o['tpl'] || $o['empty'] || ($o['owner_guess'] ?? '') !== '') continue; $p = dau_folder_copy_parts($o['name']); if ($p) $by[$o['root'] . '|' . $p[0]][] = [$k, $p[1]]; }
   foreach ($by as $key => $list) {
     if (count($list) < 2) continue;
     usort($list, function ($a, $b) use ($orph) {      // newest first: by version when both have one, else by the time they last changed
@@ -121,13 +184,13 @@ function dau_dir_empty($p) {
  * Orphaned appdata folders. A folder is an orphan when no container (any state) maps it or something inside it.
  * Mounts that cover the whole appdata share (e.g. /mnt/user) are shown but never count as ownership.
  */
-function dau_appdata_scan(?array $cfg = null) {
+function dau_appdata_scan(?array $cfg = null, $budget = 8) {
   $cfg = $cfg ?: dau_load_config();
   $roots = dau_appdata_roots($cfg);
   if (!$roots) return ['ok' => false, 'error' => 'No appdata folder is set up, or it does not exist. Add it under Settings > Cleanup.'];
   $mounts = dau_appdata_mounts();
   if ($mounts === null) return ['ok' => false, 'error' => 'The Docker service is not running, so it cannot be checked which folders are still in use. Nothing is offered for cleanup.'];
-  $tpls = dau_templates_read();
+  $tpls = dau_templates_read(); $users = dau_folder_users(); $cnames = array_column($mounts, 'name');
   $now = dau_now(); $orph = []; $busy = []; $prot = []; $broad = []; $ignored = [];
   $ign = array_flip($cfg['appdata']['ignore'] ?? []);
   $qroots = [];
@@ -156,18 +219,22 @@ function dau_appdata_scan(?array $cfg = null) {
       $row['recent'] = false;
       $row['by'] = array_values(array_unique($row['by'])); $row['tpl'] = array_values(array_unique($row['tpl']));
       $row['age'] = $st ? max(0, $now - (int)$st['mtime']) : 0;
+      if (!$row['by']) foreach (dau_folder_used_by($users, $e) as $u) $row['by'][] = $u;     // a script or Compose project that names it owns it too
       if ($row['by']) { $busy[] = ['name' => $e, 'by' => $row['by']]; continue; }
-      $row['size'] = dau_dir_size($path);
       $row['recent'] = $row['age'] < 30 * 86400;
       $row['empty'] = dau_dir_empty($path);
       $why = ['No container (running or stopped) uses this folder.']; if ($row['recent']) $why[] = 'It changed in the last 30 days, so something may still write to it.'; if ($row['tpl']) $why[] = 'A saved template (' . implode(', ', $row['tpl']) . ') still points here.';
       if ($row['empty']) $why = ['No container (running or stopped) uses this folder, and it is empty.'];     // nothing in it can be lost
       $row['copy_of'] = $row['tpl'] ? '' : dau_folder_copy_of($e, $root);      // "app.v1.2", "app.bak-3", "app-old" next to "app"
       if ($row['copy_of'] !== '' && !$row['empty']) $why = ['A copy of ' . $row['copy_of'] . ', which is still there next to it, and no container uses this copy.'];
-      $row['status'] = ($row['empty'] || $row['copy_of'] !== '' || (!$row['recent'] && !$row['tpl'])) ? 'eligible' : 'review'; $row['reason'] = implode(' ', $why);
+      $row['owner_guess'] = ($row['copy_of'] === '' && !$row['empty']) ? dau_folder_owner_guess($e, $cnames) : '';
+      if ($row['owner_guess'] !== '') $why = ['Its name starts with that of the container ' . $row['owner_guess'] . ', so it probably belongs to it (build files or backups, for example). No container maps it, so check before removing it.'];
+      $row['status'] = ($row['owner_guess'] === '' && ($row['empty'] || $row['copy_of'] !== '' || (!$row['recent'] && !$row['tpl']))) ? 'eligible' : 'review'; $row['reason'] = implode(' ', $why);
       $orph[] = $row;
     }
   }
+  $sizes = dau_sizes_measure(array_column($orph, 'path'), $budget);
+  foreach ($orph as $k => $o) $orph[$k]['size'] = (int)($sizes[$o['path']] ?? 0);
   dau_mark_older_folder_copies($orph);
   usort($orph, function ($a, $b) { return $b['size'] <=> $a['size']; });
   $total = 0; foreach ($orph as $o) $total += $o['size'];

@@ -92,6 +92,7 @@ switch ($action) {
       'stats' => dau_stats_summary($st), 'discord' => ['last_ok' => $st['discord']['last_ok'], 'last_error' => $st['discord']['last_error'], 'invalid' => $st['discord']['invalid']],
       'checked' => ['docker' => is_file(DAU_UPDSTATUS) ? filemtime(DAU_UPDSTATUS) : 0, 'plugins' => $st['plugins']['last_check'], 'os' => $st['os']['last_check']],
       'tick_installed' => is_file(DAU_CRON), 'channel' => dau_channel_current(),
+      'defaults' => dau_defaults(),        // the Settings tab marks what differs from these
     ];
     /* the tab being opened gets its rows in the same answer: the Docker tab then needs one request (one docker inspect), not two */
     $tab = (string)($_POST['tab'] ?? $_GET['tab'] ?? '');
@@ -143,7 +144,12 @@ switch ($action) {
   case 'appdata_peek': { out(dau_appdata_peek((string)($_POST['id'] ?? $_GET['id'] ?? ''))); }
   case 'volume_peek': { out(dau_volume_peek((string)($_POST['name'] ?? $_GET['name'] ?? ''))); }
   case 'container_logs': { out(dau_container_logs((string)($_POST['name'] ?? $_GET['name'] ?? ''))); }
-  case 'history': { out(['rows' => array_slice(dau_history_load(), 0, 200)]); }
+  case 'history': {      // newest first, in pages: ?limit=50&offset=50, optionally only one type (?type=cleanup)
+    $rows = dau_history_load(); $type = (string)($_GET['type'] ?? $_POST['type'] ?? '');
+    if ($type !== '') $rows = array_values(array_filter($rows, function ($e) use ($type) { return ($e['type'] ?? '') === $type; }));
+    $lim = max(1, min(200, (int)($_GET['limit'] ?? $_POST['limit'] ?? 200))); $off = max(0, (int)($_GET['offset'] ?? $_POST['offset'] ?? 0));
+    out(['rows' => array_slice($rows, $off, $lim), 'total' => count($rows), 'more' => count($rows) > $off + $lim]);
+  }
   case 'log': { out(['log' => dau_log_tail(300)]); }
   case 'status': {
     $o = ['run' => dau_run_info()];

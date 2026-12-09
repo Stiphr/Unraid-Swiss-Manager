@@ -37,7 +37,7 @@ function reset_env() {
     if (is_dir($d)) dau_test_rm($d);
   }
   foreach (glob('/var/log/unraid-swiss-manager.log*') as $f) @unlink($f);
-  foreach (['/var/run/unraid-swiss-manager.lock', '/var/run/unraid-swiss-manager.progress', '/var/run/unraid-swiss-manager.stop', '/var/lib/docker/unraid-update-status.json', '/etc/unraid-version', '/var/local/emhttp/var.ini'] as $f) @unlink($f);
+  foreach (['/var/run/unraid-swiss-manager.lock', '/var/run/unraid-swiss-manager.progress', '/var/run/unraid-swiss-manager.stop', '/var/run/unraid-swiss-manager.sizes.json', '/var/lib/docker/unraid-update-status.json', '/etc/unraid-version', '/var/local/emhttp/var.ini'] as $f) @unlink($f);
   foreach (['/boot/config/plugins/unraid-swiss-manager', '/boot/config/plugins/dockerMan/templates-user', '/var/log/plugins', '/tmp/plugins', '/var/run', '/var/lib/docker', '/var/local/emhttp', '/etc'] as $d) @mkdir($d, 0755, true);
   file_put_contents('/etc/unraid-version', "version=\"7.3.4\"\n");
   file_put_contents('/var/local/emhttp/var.ini', "NAME=\"Tower\"\n");
