@@ -327,7 +327,16 @@ t('appdata: folder sizes are remembered, and measured again when a folder change
   mock_exec(function ($a, $in) use ($prev) { if (basename($a[0]) === 'du') return ['code' => -1, 'out' => '', 'err' => '', 'timeout' => true]; return $prev($a, $in); });
   $d = dau_appdata_scan(null, 60); $db = []; foreach ($d['orphans'] as $o) $db[$o['name']] = $o['size']; eq($db['plex'], $pa['plex'], 'du stopped: the last size stays');
   eq(json_decode(file_get_contents(DAU_SIZES), true)["$root/plex"]['f'], 'old', 'and it is tried again next time');
+  /* the page leaves that folder alone for an hour and still measures the others; the daily run always tries it */
   $GLOBALS['DAU_EXEC_MOCK'] = $prev;
+  $set = function ($ago) use ($root) { $c = json_decode(file_get_contents(DAU_SIZES), true); $c["$root/plex"]['f'] = 'old'; $c["$root/plex"]['cut'] = time() - $ago; $c["$root/old-app"]['f'] = 'old'; file_put_contents(DAU_SIZES, json_encode($c)); };
+  ok(time() - json_decode(file_get_contents(DAU_SIZES), true)["$root/plex"]['cut'] < 60, 'the stopped du is written down');
+  $duOf = function () { $n = []; foreach ($GLOBALS['CALLS'] as $c) if (basename($c[0]) === 'du') $n[] = basename(end($c)); sort($n); return $n; };
+  $set(600); $GLOBALS['CALLS'] = []; $d = dau_appdata_scan(); eq($duOf(), ['old-app'], 'within the hour: only the other folder');
+  $db = []; foreach ($d['orphans'] as $o) $db[$o['name']] = $o['size']; eq($db['plex'], $pa['plex'], 'the last size is shown');
+  $set(3700); $GLOBALS['CALLS'] = []; dau_appdata_scan(); eq($duOf(), ['old-app', 'plex'], 'after an hour it is tried again');
+  $set(600); $GLOBALS['CALLS'] = []; dau_appdata_scan(null, 600); eq($duOf(), ['old-app', 'plex'], 'the daily run does not wait');
+  ok(!isset(json_decode(file_get_contents(DAU_SIZES), true)["$root/plex"]['cut']), 'a full measurement clears the mark');
   eq(dau_dir_size_within("$root/plex", 5), $pa['plex']);
 });
 
