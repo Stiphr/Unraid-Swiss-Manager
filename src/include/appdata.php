@@ -77,7 +77,8 @@ function dau_dir_size_within($p, $secs) {
  * Sizes of several folders, remembered between scans: du over a big folder can take a minute. A folder never measured is
  * measured now. A folder that changed (its own time or inode) or whose size is older than 6 hours keeps its last size and is
  * measured again only while this scan has time left (changed ones first, then the oldest; at most $budget seconds, and du is
- * stopped when the time is up, so one big folder cannot hold the page). The daily scheduled run has time for all of them.
+ * stopped when the time is up, so one big folder cannot hold the page). A folder that was too big for that is left alone by
+ * the page for an hour. The daily scheduled run has time for all of them and always tries.
  * The list is kept in RAM, so a reboot measures everything once.
  */
 function dau_sizes_measure(array $paths, $budget = 4) {
@@ -88,6 +89,7 @@ function dau_sizes_measure(array $paths, $budget = 4) {
     $c = $cache[$p] ?? null; $f = $fp($p);
     if (is_array($c) && isset($c['s'])) {
       $out[$p] = (int)$c['s']; $keep[$p] = $c;
+      if ($budget < 60 && $now - (int)($c['cut'] ?? 0) < 3600) continue;              // du was stopped here less than an hour ago
       if (($c['f'] ?? '') !== $f || $f === '') $redo[$p] = -1;                       // changed: first in line
       elseif ($now - (int)($c['at'] ?? 0) > 6 * 3600) $redo[$p] = (int)($c['at'] ?? 0);
       continue;
@@ -98,7 +100,7 @@ function dau_sizes_measure(array $paths, $budget = 4) {
   foreach (array_keys($redo) as $p) {
     $left = $budget - (microtime(true) - $t0); if ($left <= 0) break;
     $f = $fp($p); $s = dau_dir_size_within($p, $left);
-    if ($s === null) break;                                                          // out of time: the old size stays, it is tried again next time
+    if ($s === null) { if ($left >= $budget / 2) $keep[$p]['cut'] = time(); break; }   // out of time: the old size stays (not held against a folder that only got the rest of the time)
     $out[$p] = $s; $keep[$p] = ['f' => $f, 's' => $s, 'at' => time()];
   }
   if ($keep !== $cache) dau_write_json(DAU_SIZES, $keep);
