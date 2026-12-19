@@ -2,7 +2,7 @@
 <!DOCTYPE PLUGIN [
 <!ENTITY name    "unraid-swiss-manager">
 <!ENTITY author  "Stiphr">
-<!ENTITY version "2026.12.09b">
+<!ENTITY version "2026.12.19">
 <!ENTITY emhttp  "/usr/local/emhttp/plugins/&name;">
 <!ENTITY flash   "/boot/config/plugins/&name;">
 <!ENTITY pluginURL "https://raw.githubusercontent.com/Stiphr/Unraid-Swiss-Manager/refs/heads/stable/unraid-swiss-manager.plg">
@@ -10,6 +10,8 @@
 <PLUGIN name="&name;" author="&author;" version="&version;" pluginURL="&pluginURL;" launch="Settings/UnraidSwissManager" min="6.9.0" icon="unraid-swiss-manager.png">
 
 <CHANGES>
+###2026.12.19
+- Faster Cleanup tab after a big folder changed: when measuring it takes too long, the tab shows its last size and leaves it alone for an hour, instead of trying again (about 4 seconds) on every visit. The daily scheduled run still measures every folder in full.
 ###2026.12.09b
 - Faster updates. When several containers update, the images of the next two download in the background while the current one is recreated and checked, so most of the wait for downloads overlaps (only downloads; nothing is downloaded ahead when Docker is low on space).
 - The pause between updates (10 s per container, 30 s per plugin by default) now applies to scheduled runs only. When you click Update, the next one starts right away: 33 containers wait 5 minutes less.
@@ -421,7 +423,7 @@ $dau_v = '?v=' . (int)@filemtime('/usr/local/emhttp/plugins/unraid-swiss-manager
 if (!defined('DAU_LIB_LOADED')) {
 define('DAU_LIB_LOADED', 1);
 
-define('DAU_VERSION',   '2026.12.09b');   // the one version shown everywhere (date based, e.g. 2026.10.30a; Unraid compares it as a string)
+define('DAU_VERSION',   '2026.12.19');   // the one version shown everywhere (date based, e.g. 2026.10.30a; Unraid compares it as a string)
 define('DAU_NAME',      'Unraid Swiss Manager');
 define('DAU_ROOT',      '/usr/local/emhttp/plugins/unraid-swiss-manager');
 define('DAU_DIR',       '/boot/config/plugins/unraid-swiss-manager');
@@ -748,7 +750,7 @@ foreach (['config', 'schedule', 'state', 'discord', 'backup', 'backups', 'restor
 }
 unset($__m, $__f);
 ]]></INLINE>
-<SHA256>674776b862c7fff0bf02b2e51d1f4e6ea35ea3d0271ad7e8fbbca308fee45c90</SHA256>
+<SHA256>833b8c160f73d697347a899cc3f753d8b7c087c43abe6faae09fc317e0d1fe06</SHA256>
 </FILE>
 
 <FILE Name="&emhttp;/include/config.php" Mode="0644">
@@ -4259,7 +4261,8 @@ function dau_dir_size_within($p, $secs) {
  * Sizes of several folders, remembered between scans: du over a big folder can take a minute. A folder never measured is
  * measured now. A folder that changed (its own time or inode) or whose size is older than 6 hours keeps its last size and is
  * measured again only while this scan has time left (changed ones first, then the oldest; at most $budget seconds, and du is
- * stopped when the time is up, so one big folder cannot hold the page). The daily scheduled run has time for all of them.
+ * stopped when the time is up, so one big folder cannot hold the page). A folder that was too big for that is left alone by
+ * the page for an hour. The daily scheduled run has time for all of them and always tries.
  * The list is kept in RAM, so a reboot measures everything once.
  */
 function dau_sizes_measure(array $paths, $budget = 4) {
@@ -4270,6 +4273,7 @@ function dau_sizes_measure(array $paths, $budget = 4) {
     $c = $cache[$p] ?? null; $f = $fp($p);
     if (is_array($c) && isset($c['s'])) {
       $out[$p] = (int)$c['s']; $keep[$p] = $c;
+      if ($budget < 60 && $now - (int)($c['cut'] ?? 0) < 3600) continue;              // du was stopped here less than an hour ago
       if (($c['f'] ?? '') !== $f || $f === '') $redo[$p] = -1;                       // changed: first in line
       elseif ($now - (int)($c['at'] ?? 0) > 6 * 3600) $redo[$p] = (int)($c['at'] ?? 0);
       continue;
@@ -4280,7 +4284,7 @@ function dau_sizes_measure(array $paths, $budget = 4) {
   foreach (array_keys($redo) as $p) {
     $left = $budget - (microtime(true) - $t0); if ($left <= 0) break;
     $f = $fp($p); $s = dau_dir_size_within($p, $left);
-    if ($s === null) break;                                                          // out of time: the old size stays, it is tried again next time
+    if ($s === null) { if ($left >= $budget / 2) $keep[$p]['cut'] = time(); break; }   // out of time: the old size stays (not held against a folder that only got the rest of the time)
     $out[$p] = $s; $keep[$p] = ['f' => $f, 's' => $s, 'at' => time()];
   }
   if ($keep !== $cache) dau_write_json(DAU_SIZES, $keep);
@@ -4671,7 +4675,7 @@ function dau_cleanup_summary($a = null, $d = null) {
   return $sum;
 }
 ]]></INLINE>
-<SHA256>37cb5bcf157b7b3d087d709e16105cc7e5e1299da458d5ce279adf5445ca750d</SHA256>
+<SHA256>7d745a0a4b0adac86f48f12fbbba93b6b07578425caec386437dc9c4a1b03872</SHA256>
 </FILE>
 
 <FILE Name="&emhttp;/include/remove.php" Mode="0644">

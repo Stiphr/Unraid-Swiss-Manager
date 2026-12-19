@@ -1,3 +1,5 @@
+###2026.12.19
+- Faster Cleanup tab after a big folder changed: when measuring it takes too long, the tab shows its last size and leaves it alone for an hour, instead of trying again (about 4 seconds) on every visit. The daily scheduled run still measures every folder in full.
 ###2026.12.09b
 - Faster updates. When several containers update, the images of the next two download in the background while the current one is recreated and checked, so most of the wait for downloads overlaps (only downloads; nothing is downloaded ahead when Docker is low on space).
 - The pause between updates (10 s per container, 30 s per plugin by default) now applies to scheduled runs only. When you click Update, the next one starts right away: 33 containers wait 5 minutes less.

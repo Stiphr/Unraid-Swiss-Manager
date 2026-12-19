@@ -3,7 +3,7 @@
 # Unraid Swiss Manager
 
 <p align="center">
-<img src="https://img.shields.io/github/v/release/Stiphr/Unraid-Swiss-Manager?label=release&color=0078d4" alt="Release version">
+<img src="https://img.shields.io/badge/dynamic/regex?url=https%3A%2F%2Fraw.githubusercontent.com%2FStiphr%2FUnraid-Swiss-Manager%2Frefs%2Fheads%2Fstable%2Funraid-swiss-manager.plg&search=ENTITY%20version%20%22(%5B%5E%22%5D%2B)%22&replace=%241&label=release&color=0078d4" alt="Release version">
 <img src="https://img.shields.io/badge/Unraid-tested%20with%207.3.4-e8e8e8?labelColor=e8612c" alt="Unraid tested with 7.3.4">
 <img src="https://img.shields.io/github/issues/Stiphr/Unraid-Swiss-Manager?label=issues&color=44cc11" alt="Open issues">
 </p>
